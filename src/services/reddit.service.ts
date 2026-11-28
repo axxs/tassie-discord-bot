@@ -29,6 +29,24 @@ interface RedditSubmissionData {
   num_comments: number;
   created_utc: number;
   subreddit: string;
+  is_self?: boolean;
+  is_video?: boolean;
+  is_gallery?: boolean;
+  post_hint?: string;
+  domain?: string;
+  over_18?: boolean;
+  spoiler?: boolean;
+  gallery_data?: { items: Array<{ media_id: string }> };
+  media_metadata?: Record<
+    string,
+    {
+      status?: string;
+      e?: string;
+      s?: { u?: string; gif?: string };
+    }
+  >;
+  preview?: { images?: Array<{ source?: { url?: string } }> };
+  crosspost_parent_list?: RedditSubmissionData[];
 }
 
 /**
@@ -265,30 +283,88 @@ export class RedditService {
   }
 
   /**
-   * Convert Reddit submission data to our RedditPost interface
+   * Convert Reddit submission data to our RedditPost interface.
+   * For crossposts, the content (text, link, images, video) comes from the
+   * original post, while title, author and permalink stay the crosspost's.
    *
    * @param submission - Raw submission data from the Reddit API
    * @returns RedditPost object
    */
   private convertToRedditPost(submission: RedditSubmissionData): RedditPost {
-    return {
+    const parent = submission.crosspost_parent_list?.[0];
+    const content = parent ?? submission;
+
+    const post: RedditPost = {
       id: submission.id,
       title: submission.title,
       author: submission.author,
-      // Crossposts can have a relative url such as "/r/other/comments/..."
-      url:
-        submission.url.startsWith("/") && !submission.url.startsWith("//")
-          ? `https://reddit.com${submission.url}`
-          : submission.url,
-      selftext: submission.selftext || "",
-      permalink: `https://reddit.com${submission.permalink}`,
+      url: this.absoluteRedditUrl(content.url),
+      selftext: content.selftext || "",
+      permalink: this.absoluteRedditUrl(submission.permalink),
       thumbnail: submission.thumbnail || "",
       link_flair_text: submission.link_flair_text || null,
       ups: submission.ups,
       num_comments: submission.num_comments,
       created_utc: submission.created_utc,
       subreddit: submission.subreddit,
+      is_self: content.is_self === true,
+      is_video: content.is_video === true,
+      post_hint: content.post_hint,
+      domain: content.domain,
+      over_18: submission.over_18 === true || parent?.over_18 === true,
+      spoiler: submission.spoiler === true || parent?.spoiler === true,
+      gallery_images: this.getGalleryImages(content),
+      preview_image: content.preview?.images?.[0]?.source?.url,
     };
+
+    if (parent) {
+      post.crosspost_parent = {
+        subreddit: parent.subreddit,
+        permalink: this.absoluteRedditUrl(parent.permalink),
+      };
+    }
+
+    return post;
+  }
+
+  /**
+   * Make a Reddit-relative URL (e.g. "/r/x/comments/...") absolute.
+   * Absolute and protocol-relative ("//host/...") URLs are returned unchanged.
+   *
+   * @param url - URL from the Reddit API
+   * @returns Absolute URL
+   */
+  private absoluteRedditUrl(url: string): string {
+    return url.startsWith("/") && !url.startsWith("//")
+      ? `https://reddit.com${url}`
+      : url;
+  }
+
+  /**
+   * Get the full-size image URLs of a gallery post, in gallery order.
+   * Skips items Reddit has not finished processing or that are not images.
+   *
+   * @param submission - Raw submission data
+   * @returns Image URLs (empty if the post is not a gallery)
+   */
+  private getGalleryImages(submission: RedditSubmissionData): string[] {
+    if (!submission.is_gallery || !submission.gallery_data) {
+      return [];
+    }
+
+    const images: string[] = [];
+    for (const item of submission.gallery_data.items) {
+      const media = submission.media_metadata?.[item.media_id];
+      if (media?.status !== "valid") {
+        continue;
+      }
+      // "Image" items have a still URL; "AnimatedImage" items have a gif URL
+      const url = media.s?.u ?? media.s?.gif;
+      if (url) {
+        images.push(url);
+      }
+    }
+    return images;
   }
 
   /**
