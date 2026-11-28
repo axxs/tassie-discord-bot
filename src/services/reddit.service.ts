@@ -247,7 +247,10 @@ export class RedditService {
       id: submission.id,
       title: submission.title,
       author: submission.author,
-      url: submission.url,
+      // Crossposts can have a relative url such as "/r/other/comments/..."
+      url: submission.url.startsWith("/")
+        ? `https://reddit.com${submission.url}`
+        : submission.url,
       selftext: submission.selftext || "",
       permalink: `https://reddit.com${submission.permalink}`,
       thumbnail: submission.thumbnail || "",

@@ -533,6 +533,33 @@ describe("RedditService", () => {
       }
     });
 
+    it("should make relative crosspost URLs absolute", async () => {
+      mockAxiosGet.mockResolvedValue(
+        listing([
+          {
+            id: "xpost1",
+            title: "Crossposted",
+            author: "user",
+            url: "/r/other/comments/abc/original_post/",
+            permalink: "/r/test/comments/xpost1/crossposted/",
+            ups: 1,
+            num_comments: 0,
+            created_utc: 1640995200,
+            subreddit: "test",
+          },
+        ]),
+      );
+
+      const result = await redditService.fetchNewPosts();
+
+      expect(result).toBeSuccessResult();
+      if (result.success) {
+        expect(result.data[0].url).toBe(
+          "https://reddit.com/r/other/comments/abc/original_post/",
+        );
+      }
+    });
+
     it("should handle empty or missing fields", async () => {
       const mockSubmission = {
         id: "empty123",
