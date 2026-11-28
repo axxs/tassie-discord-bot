@@ -74,8 +74,6 @@ export class RedditService {
    */
   async fetchNewPosts(limit?: number): Promise<Result<RedditPost[]>> {
     try {
-      await this.enforceRateLimit();
-
       // Get valid OAuth2 access token
       const tokenResult = await this.oauthManager.getValidAccessToken();
       if (!tokenResult.success) {
@@ -187,7 +185,9 @@ export class RedditService {
 
   /**
    * Fetch the newest submissions from the configured subreddit.
-   * Retries transient gateway errors (502/503/504/522) up to 3 times.
+   * Every attempt is spaced by the rate limiter. Retries transient gateway
+   * errors (502/503/504/522) up to 3 attempts, and on a 401 refreshes the
+   * access token and retries once.
    *
    * @param accessToken - Valid OAuth2 access token
    * @param limit - Maximum number of submissions to fetch
@@ -198,13 +198,17 @@ export class RedditService {
     limit: number,
   ): Promise<RedditSubmissionData[]> {
     const url = `${REDDIT_API_BASE}/r/${encodeURIComponent(this.config.subreddit)}/new`;
+    let token = accessToken;
+    let tokenRefreshed = false;
 
     for (let attempt = 1; ; attempt++) {
+      await this.enforceRateLimit();
+
       try {
         const response = await axios.get<RedditListing>(url, {
           params: { limit, raw_json: 1 },
           headers: {
-            Authorization: `Bearer ${accessToken}`,
+            Authorization: `Bearer ${token}`,
             "User-Agent": this.config.userAgent,
           },
           timeout: REQUEST_TIMEOUT_MS,
@@ -218,6 +222,30 @@ export class RedditService {
         const status = axios.isAxiosError(error)
           ? error.response?.status
           : undefined;
+
+        // Access token rejected early (revoked or clock skew): refresh once
+        if (status === 401 && !tokenRefreshed) {
+          tokenRefreshed = true;
+          logger.warn("Reddit rejected the access token, refreshing");
+          const refreshed = await this.oauthManager.forceRefreshAccessToken();
+          if (!refreshed.success) {
+            throw error;
+          }
+          token = refreshed.data;
+          continue;
+        }
+
+        // Reddit redirects to search for a subreddit that does not exist,
+        // and returns 404 for a banned one
+        if (
+          status === 404 ||
+          (status !== undefined && status >= 300 && status < 400)
+        ) {
+          throw new Error(
+            `Subreddit r/${this.config.subreddit} was not found or is banned (HTTP ${status})`,
+          );
+        }
+
         const retryable =
           status !== undefined && RETRY_STATUS_CODES.includes(status);
 
@@ -248,9 +276,10 @@ export class RedditService {
       title: submission.title,
       author: submission.author,
       // Crossposts can have a relative url such as "/r/other/comments/..."
-      url: submission.url.startsWith("/")
-        ? `https://reddit.com${submission.url}`
-        : submission.url,
+      url:
+        submission.url.startsWith("/") && !submission.url.startsWith("//")
+          ? `https://reddit.com${submission.url}`
+          : submission.url,
       selftext: submission.selftext || "",
       permalink: `https://reddit.com${submission.permalink}`,
       thumbnail: submission.thumbnail || "",

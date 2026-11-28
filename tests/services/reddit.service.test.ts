@@ -30,8 +30,16 @@ const mockGetValidAccessToken = jest.fn() as jest.MockedFunction<
     { success: true; data: string } | { success: false; error: unknown }
   >
 >;
+const mockForceRefreshAccessToken = jest.fn() as jest.MockedFunction<
+  () => Promise<
+    { success: true; data: string } | { success: false; error: unknown }
+  >
+>;
 jest.mock("../../src/utils/oauth", () => ({
   RedditOAuth2Manager: jest.fn().mockImplementation(() => ({
+    forceRefreshAccessToken: (): ReturnType<
+      typeof mockForceRefreshAccessToken
+    > => mockForceRefreshAccessToken(),
     getValidAccessToken: (): ReturnType<typeof mockGetValidAccessToken> =>
       mockGetValidAccessToken(),
   })),
@@ -78,6 +86,7 @@ describe("RedditService", () => {
     jest.clearAllMocks();
     mockAxiosGet.mockReset();
     mockGetValidAccessToken.mockReset();
+    mockForceRefreshAccessToken.mockReset();
     mockGetValidAccessToken.mockResolvedValue({
       success: true,
       data: "test_access_token",
@@ -274,6 +283,115 @@ describe("RedditService", () => {
 
         expect(result).toBeErrorResult();
         expect(mockAxiosGet).toHaveBeenCalledTimes(3);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it("should refresh the token and retry once on 401", async () => {
+      mockAxiosGet
+        .mockRejectedValueOnce(httpError(401))
+        .mockResolvedValueOnce(listing([]));
+      mockForceRefreshAccessToken.mockResolvedValue({
+        success: true,
+        data: "new_access_token",
+      });
+
+      jest.useFakeTimers();
+      try {
+        const resultPromise = redditService.fetchNewPosts();
+        await jest.runAllTimersAsync();
+        const result = await resultPromise;
+
+        expect(result).toBeSuccessResult();
+      } finally {
+        jest.useRealTimers();
+      }
+      expect(mockForceRefreshAccessToken).toHaveBeenCalledTimes(1);
+      expect(mockAxiosGet).toHaveBeenCalledTimes(2);
+      expect(mockAxiosGet.mock.calls[1][1]).toEqual(
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Authorization: "Bearer new_access_token",
+          }),
+        }),
+      );
+    });
+
+    it("should only refresh the token once on repeated 401", async () => {
+      const unauthorized = httpError(401);
+      mockAxiosGet.mockRejectedValue(unauthorized);
+      mockForceRefreshAccessToken.mockResolvedValue({
+        success: true,
+        data: "new_access_token",
+      });
+
+      jest.useFakeTimers();
+      try {
+        const resultPromise = redditService.fetchNewPosts();
+        await jest.runAllTimersAsync();
+        const result = await resultPromise;
+
+        expect(result).toBeErrorResult();
+        if (!result.success) {
+          expect(result.error.originalError).toBe(unauthorized);
+        }
+      } finally {
+        jest.useRealTimers();
+      }
+      expect(mockForceRefreshAccessToken).toHaveBeenCalledTimes(1);
+      expect(mockAxiosGet).toHaveBeenCalledTimes(2);
+    });
+
+    it("should report the 401 when the token refresh fails", async () => {
+      const unauthorized = httpError(401);
+      mockAxiosGet.mockRejectedValue(unauthorized);
+      mockForceRefreshAccessToken.mockResolvedValue({
+        success: false,
+        error: { message: "refresh failed", code: "OAUTH_REFRESH_ERROR" },
+      });
+
+      const result = await redditService.fetchNewPosts();
+
+      expect(result).toBeErrorResult();
+      if (!result.success) {
+        expect(result.error.originalError).toBe(unauthorized);
+      }
+      expect(mockAxiosGet).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([302, 404])(
+      "should report a missing subreddit clearly on HTTP %i",
+      async (status) => {
+        mockAxiosGet.mockRejectedValue(httpError(status));
+
+        const result = await redditService.fetchNewPosts();
+
+        expect(result).toBeErrorResult();
+        if (!result.success) {
+          expect(result.error.originalError?.message).toBe(
+            `Subreddit r/test was not found or is banned (HTTP ${status})`,
+          );
+        }
+        expect(mockAxiosGet).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("should space consecutive Reddit requests by 2 seconds", async () => {
+      mockAxiosGet.mockResolvedValue(listing([]));
+
+      jest.useFakeTimers();
+      try {
+        await redditService.testConnection();
+        expect(mockAxiosGet).toHaveBeenCalledTimes(1);
+
+        const resultPromise = redditService.fetchNewPosts();
+        await jest.advanceTimersByTimeAsync(1900);
+        expect(mockAxiosGet).toHaveBeenCalledTimes(1);
+
+        await jest.advanceTimersByTimeAsync(200);
+        await resultPromise;
+        expect(mockAxiosGet).toHaveBeenCalledTimes(2);
       } finally {
         jest.useRealTimers();
       }
@@ -557,6 +675,31 @@ describe("RedditService", () => {
         expect(result.data[0].url).toBe(
           "https://reddit.com/r/other/comments/abc/original_post/",
         );
+      }
+    });
+
+    it("should leave protocol-relative URLs unchanged", async () => {
+      mockAxiosGet.mockResolvedValue(
+        listing([
+          {
+            id: "proto1",
+            title: "Protocol-relative",
+            author: "user",
+            url: "//i.example.com/image.jpg",
+            permalink: "/r/test/comments/proto1/post/",
+            ups: 1,
+            num_comments: 0,
+            created_utc: 1640995200,
+            subreddit: "test",
+          },
+        ]),
+      );
+
+      const result = await redditService.fetchNewPosts();
+
+      expect(result).toBeSuccessResult();
+      if (result.success) {
+        expect(result.data[0].url).toBe("//i.example.com/image.jpg");
       }
     });
 

@@ -136,7 +136,7 @@ export class RedditDiscordBot {
         },
       );
 
-      this.cronJob.start();
+      await this.cronJob.start();
       this.isRunning = true;
 
       logger.info("RedditDiscordBot started successfully", {
@@ -188,7 +188,7 @@ export class RedditDiscordBot {
 
       // Stop the cron job
       if (this.cronJob) {
-        this.cronJob.stop();
+        await this.cronJob.stop();
         this.cronJob = null;
       }
 
