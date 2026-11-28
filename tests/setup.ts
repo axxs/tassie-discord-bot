@@ -272,6 +272,7 @@ export interface MockAxios {
   post: jest.MockedFunction<(url: string, data?: unknown) => Promise<unknown>>;
   put: jest.MockedFunction<(url: string, data?: unknown) => Promise<unknown>>;
   delete: jest.MockedFunction<(url: string) => Promise<unknown>>;
+  isAxiosError: (error: unknown) => boolean;
   interceptors: {
     request: {
       use: jest.MockedFunction<(interceptor: unknown) => void>;
@@ -294,6 +295,11 @@ export const createMockAxios = (): MockAxios => {
     post: jest.fn(),
     put: jest.fn(),
     delete: jest.fn(),
+    // Real implementation: checks error.isAxiosError === true
+    isAxiosError: (error: unknown): boolean =>
+      typeof error === "object" &&
+      error !== null &&
+      (error as { isAxiosError?: unknown }).isAxiosError === true,
     interceptors: {
       request: {
         use: jest.fn(),

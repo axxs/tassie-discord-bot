@@ -6,11 +6,29 @@
 import { jest } from "@jest/globals";
 import type { DiscordConfig, RedditPost } from "../../src/types";
 import { DiscordService } from "../../src/services/discord.service";
-import { createMockRedditPost, createMockAxios } from "../setup";
+import axios from "axios";
+import { createMockRedditPost, type MockAxios } from "../setup";
 
-// Mock axios module
-const mockAxios = createMockAxios();
-jest.mock("axios", () => mockAxios);
+// Mock axios module. jest.mock is hoisted above the imports, so the mock is
+// built inside the factory and read back from the mocked module below.
+jest.mock("axios", () => {
+  const { createMockAxios } =
+    jest.requireActual<typeof import("../setup")>("../setup");
+  return createMockAxios();
+});
+const mockAxios = axios as unknown as MockAxios;
+
+/**
+ * Build an axios-style HTTP error with the given status code
+ */
+const httpError = (
+  status: number,
+  message = `Request failed with status code ${status}`,
+): Error & { isAxiosError: boolean; response: { status: number } } =>
+  Object.assign(new Error(message), {
+    isAxiosError: true,
+    response: { status },
+  });
 
 // Mock logger to prevent console output during tests
 jest.mock("../../src/utils/logger", () => ({
@@ -74,7 +92,7 @@ describe("DiscordService", () => {
         author: "testuser",
         url: "https://reddit.com/r/test/comments/test123/test_post",
         selftext: "This is a test post content",
-        permalink: "/r/test/comments/test123/test_post",
+        permalink: "https://reddit.com/r/test/comments/test123/test_post",
         thumbnail: "https://example.com/thumb.jpg",
         link_flair_text: "Discussion",
         ups: 42,
@@ -101,7 +119,7 @@ describe("DiscordService", () => {
               title: "Test Post Title",
               url: "https://reddit.com/r/test/comments/test123/test_post",
               description: "This is a test post content",
-              color: 0x5865f2, // Default Discord colour
+              color: 0xfee75c, // Discussion flair colour
               author: expect.objectContaining({
                 name: "u/testuser",
                 url: "https://reddit.com/u/testuser",
@@ -260,8 +278,8 @@ describe("DiscordService", () => {
       );
     });
 
-    it("should handle Discord webhook errors", async () => {
-      const mockError = new Error("Webhook not found");
+    it("should handle Discord webhook errors without retrying 4xx", async () => {
+      const mockError = httpError(404, "Webhook not found");
       mockAxios.post.mockRejectedValue(mockError);
 
       const result = await discordService.sendRedditPost(testPost);
@@ -269,11 +287,12 @@ describe("DiscordService", () => {
       expect(result).toBeErrorResult();
       if (!result.success) {
         expect(result.error.message).toBe(
-          "Failed to send Reddit post to Discord",
+          "Failed to send Discord webhook after all retry attempts",
         );
-        expect(result.error.code).toBe("DISCORD_SEND_ERROR");
+        expect(result.error.code).toBe("DISCORD_WEBHOOK_FAILED");
         expect(result.error.originalError).toBe(mockError);
       }
+      expect(mockAxios.post).toHaveBeenCalledTimes(1);
     });
 
     it("should handle non-200 status codes as errors", async () => {
@@ -312,10 +331,10 @@ describe("DiscordService", () => {
     });
 
     it("should handle partial failures", async () => {
-      // First call succeeds, second fails, third succeeds
+      // First call succeeds, second fails with a 400 (not retried), third succeeds
       mockAxios.post
         .mockResolvedValueOnce({ status: 200 })
-        .mockRejectedValueOnce(new Error("Network error"))
+        .mockRejectedValueOnce(httpError(400))
         .mockResolvedValueOnce({ status: 200 });
 
       const result = await discordService.sendRedditPosts(testPosts);
@@ -459,8 +478,8 @@ describe("DiscordService", () => {
           username: "Test Bot",
           embeds: expect.arrayContaining([
             expect.objectContaining({
-              title: "🧪 Test Connection",
-              description: expect.stringContaining("test message"),
+              title: "🏝️ G'day Tassie!",
+              description: expect.stringContaining("r/tasmania"),
             }),
           ]),
         }),
@@ -468,7 +487,7 @@ describe("DiscordService", () => {
     });
 
     it("should handle connection test failures", async () => {
-      const mockError = new Error("Connection failed");
+      const mockError = httpError(401, "Invalid webhook token");
       mockAxios.post.mockRejectedValue(mockError);
 
       const result = await discordService.testConnection();
@@ -476,9 +495,9 @@ describe("DiscordService", () => {
       expect(result).toBeErrorResult();
       if (!result.success) {
         expect(result.error.message).toBe(
-          "Failed to test Discord webhook connection",
+          "Failed to send Discord webhook after all retry attempts",
         );
-        expect(result.error.code).toBe("DISCORD_CONNECTION_TEST_ERROR");
+        expect(result.error.code).toBe("DISCORD_WEBHOOK_FAILED");
         expect(result.error.originalError).toBe(mockError);
       }
     });
