@@ -10,10 +10,19 @@ import { createServer } from "http";
 import { URL } from "url";
 import dotenv from "dotenv";
 import { RedditOAuth2Manager } from "../src/utils/oauth";
+import { createOAuthState, statesMatch } from "../src/utils/oauth-state";
+import { escapeHtml, HTML_PAGE_HEADERS } from "../src/utils/html";
 import { RedditConfig } from "../src/types";
 
 // Load environment variables
 dotenv.config();
+
+/** Page headers: as strict as the bot's pages, but these use inline styles */
+const SETUP_PAGE_HEADERS = {
+  ...HTML_PAGE_HEADERS,
+  "Content-Security-Policy":
+    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+};
 
 /**
  * OAuth2 setup wizard for Reddit authentication
@@ -22,6 +31,8 @@ class OAuth2SetupWizard {
   private config: RedditConfig;
   private oauthManager: RedditOAuth2Manager;
   private server?: ReturnType<typeof createServer>;
+  /** Random state sent to Reddit; the callback must return the same value */
+  private readonly expectedState = createOAuthState();
 
   constructor() {
     // Load configuration from environment
@@ -111,7 +122,7 @@ class OAuth2SetupWizard {
           this.handleCallback(url, res, resolve, reject);
         } else {
           // Serve a simple landing page
-          res.writeHead(200, { "Content-Type": "text/html" });
+          res.writeHead(200, SETUP_PAGE_HEADERS);
           res.end(`
             <html>
               <head><title>Tassie Reddit Bot - OAuth Setup</title></head>
@@ -130,7 +141,9 @@ class OAuth2SetupWizard {
         console.log();
 
         // Generate authorization URL
-        const authUrl = this.oauthManager.getAuthorizationUrl();
+        const authUrl = this.oauthManager.getAuthorizationUrl(
+          this.expectedState,
+        );
 
         console.log("📋 Next steps:");
         console.log("1. Open the following URL in your browser:");
@@ -174,6 +187,13 @@ class OAuth2SetupWizard {
         throw new Error("No authorization code received");
       }
 
+      // Reject callbacks that did not come from the URL this script printed
+      if (!statesMatch(this.expectedState, url.searchParams.get("state"))) {
+        throw new Error(
+          "Authorization state does not match. Use the URL printed by this script.",
+        );
+      }
+
       console.log("✅ Received authorization code");
 
       // Exchange code for tokens
@@ -184,7 +204,7 @@ class OAuth2SetupWizard {
       }
 
       // Success response
-      res.writeHead(200, { "Content-Type": "text/html" });
+      res.writeHead(200, SETUP_PAGE_HEADERS);
       res.end(`
         <html>
           <head><title>Tassie Reddit Bot - Success!</title></head>
@@ -213,13 +233,13 @@ class OAuth2SetupWizard {
       resolve();
     } catch (error) {
       // Error response
-      res.writeHead(400, { "Content-Type": "text/html" });
+      res.writeHead(400, SETUP_PAGE_HEADERS);
       res.end(`
         <html>
           <head><title>Tassie Reddit Bot - Error</title></head>
           <body style="font-family: Arial, sans-serif; text-align: center; margin-top: 50px;">
             <h1 style="color: red;">❌ Authentication Failed</h1>
-            <p>${error instanceof Error ? error.message : String(error)}</p>
+            <p>${escapeHtml(error instanceof Error ? error.message : String(error))}</p>
             <p>Please check the terminal for more details and try again.</p>
           </body>
         </html>

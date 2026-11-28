@@ -55,6 +55,31 @@ export function isLikelyAuthorizationCode(token: string): boolean {
 }
 
 /**
+ * Build Reddit's OAuth2 authorization URL (permanent access, read scope)
+ *
+ * @param clientId - Reddit app client ID
+ * @param redirectUri - Callback URL registered with the Reddit app
+ * @param state - Random state the callback must check (see oauth-state.ts)
+ * @returns URL to send the operator to
+ */
+export function buildAuthorizationUrl(
+  clientId: string,
+  redirectUri: string,
+  state: string,
+): string {
+  const params = new URLSearchParams({
+    client_id: clientId,
+    response_type: "code",
+    redirect_uri: redirectUri,
+    duration: "permanent",
+    scope: "read",
+    state,
+  });
+
+  return `https://www.reddit.com/api/v1/authorize?${params.toString()}`;
+}
+
+/**
  * OAuth2 token manager for Reddit API
  * Handles token refresh and persistent storage
  */
@@ -304,18 +329,15 @@ export class RedditOAuth2Manager {
 
   /**
    * Get the OAuth2 authorization URL
+   *
+   * @param state - Random state the callback must check (see oauth-state.ts)
    */
-  getAuthorizationUrl(state?: string): string {
-    const params = new URLSearchParams({
-      client_id: this.config.clientId,
-      response_type: "code",
-      redirect_uri: this.config.redirectUri,
-      duration: "permanent",
-      scope: "read",
-      state: state || "reddit-bot-auth",
-    });
-
-    return `https://www.reddit.com/api/v1/authorize?${params.toString()}`;
+  getAuthorizationUrl(state: string): string {
+    return buildAuthorizationUrl(
+      this.config.clientId,
+      this.config.redirectUri,
+      state,
+    );
   }
 
   /**
