@@ -32,6 +32,29 @@ interface StoredTokenData {
 }
 
 /**
+ * Reddit refresh tokens start with the numeric account ID and a hyphen,
+ * for example "123456789012-AbCdEf...".
+ */
+const REFRESH_TOKEN_PATTERN = /^\d{5,}-[A-Za-z0-9_-]+$/;
+
+/**
+ * Guess whether a REDDIT_REFRESH_TOKEN value is a one-time authorization
+ * code rather than a refresh token. Values shaped like a refresh token are
+ * never treated as codes, even though they contain a hyphen.
+ *
+ * @param token - Value of REDDIT_REFRESH_TOKEN
+ * @returns true if the value should be exchanged as an authorization code
+ */
+export function isLikelyAuthorizationCode(token: string): boolean {
+  if (REFRESH_TOKEN_PATTERN.test(token)) {
+    return false;
+  }
+
+  // Authorization codes are about 30 characters and may contain - or _
+  return token.includes("-") || (token.includes("_") && token.length < 50);
+}
+
+/**
  * OAuth2 token manager for Reddit API
  * Handles token refresh and persistent storage
  */
@@ -304,13 +327,7 @@ export class RedditOAuth2Manager {
     if (envRefreshToken) {
       logger.info("Loading Reddit tokens from environment variable");
 
-      // Check if this looks like an authorization code vs refresh token
-      // Authorization codes: typically contain hyphens and underscores, 27-45 chars
-      // Refresh tokens: typically numeric or alphanumeric without special chars, variable length
-      const containsHyphen = envRefreshToken.includes("-");
-      const containsUnderscore = envRefreshToken.includes("_");
-      const looksLikeAuthCode =
-        containsHyphen || (containsUnderscore && envRefreshToken.length < 50);
+      const looksLikeAuthCode = isLikelyAuthorizationCode(envRefreshToken);
 
       if (looksLikeAuthCode) {
         logger.info(
