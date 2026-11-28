@@ -172,6 +172,11 @@ describe("RedditService", () => {
           num_comments: 2,
           created_utc: 1640995200,
           subreddit: "test",
+          is_self: false,
+          is_video: false,
+          over_18: false,
+          spoiler: false,
+          gallery_images: [],
         });
       }
 
@@ -647,6 +652,11 @@ describe("RedditService", () => {
           num_comments: 28,
           created_utc: 1640995200,
           subreddit: "test",
+          is_self: false,
+          is_video: false,
+          over_18: false,
+          spoiler: false,
+          gallery_images: [],
         });
       }
     });
@@ -675,6 +685,115 @@ describe("RedditService", () => {
         expect(result.data[0].url).toBe(
           "https://reddit.com/r/other/comments/abc/original_post/",
         );
+      }
+    });
+
+    it("should read gallery images in order, skipping unfinished items", async () => {
+      mockAxiosGet.mockResolvedValue(
+        listing([
+          {
+            id: "gal1",
+            title: "Government House, Hobart",
+            author: "user",
+            url: "https://www.reddit.com/gallery/gal1",
+            permalink: "/r/test/comments/gal1/government_house/",
+            ups: 1,
+            num_comments: 0,
+            created_utc: 1640995200,
+            subreddit: "test",
+            is_gallery: true,
+            gallery_data: {
+              items: [
+                { media_id: "b" },
+                { media_id: "a" },
+                { media_id: "pending" },
+                { media_id: "anim" },
+              ],
+            },
+            media_metadata: {
+              a: {
+                status: "valid",
+                e: "Image",
+                s: { u: "https://preview.redd.it/a.jpeg" },
+              },
+              b: {
+                status: "valid",
+                e: "Image",
+                s: { u: "https://preview.redd.it/b.jpeg" },
+              },
+              pending: { status: "unprocessed" },
+              anim: {
+                status: "valid",
+                e: "AnimatedImage",
+                s: { gif: "https://i.redd.it/anim.gif" },
+              },
+            },
+          },
+        ]),
+      );
+
+      const result = await redditService.fetchNewPosts();
+
+      expect(result).toBeSuccessResult();
+      if (result.success) {
+        expect(result.data[0].gallery_images).toEqual([
+          "https://preview.redd.it/b.jpeg",
+          "https://preview.redd.it/a.jpeg",
+          "https://i.redd.it/anim.gif",
+        ]);
+      }
+    });
+
+    it("should take a crosspost's content from the original post", async () => {
+      mockAxiosGet.mockResolvedValue(
+        listing([
+          {
+            id: "xpost1",
+            title: "Is UTAS good for Marine Science?",
+            author: "crossposter",
+            url: "/r/UTAS/comments/orig1/is_utas_good/",
+            selftext: "",
+            permalink: "/r/test/comments/xpost1/is_utas_good/",
+            ups: 1,
+            num_comments: 0,
+            created_utc: 1640995200,
+            subreddit: "test",
+            crosspost_parent_list: [
+              {
+                id: "orig1",
+                title: "Is UTAS good for Marine Science?",
+                author: "original_author",
+                url: "https://www.reddit.com/r/UTAS/comments/orig1/is_utas_good/",
+                selftext: "The original question text",
+                permalink: "/r/UTAS/comments/orig1/is_utas_good/",
+                ups: 10,
+                num_comments: 4,
+                created_utc: 1640990000,
+                subreddit: "UTAS",
+                is_self: true,
+                over_18: true,
+              },
+            ],
+          },
+        ]),
+      );
+
+      const result = await redditService.fetchNewPosts();
+
+      expect(result).toBeSuccessResult();
+      if (result.success) {
+        const post = result.data[0];
+        expect(post.author).toBe("crossposter");
+        expect(post.permalink).toBe(
+          "https://reddit.com/r/test/comments/xpost1/is_utas_good/",
+        );
+        expect(post.selftext).toBe("The original question text");
+        expect(post.is_self).toBe(true);
+        expect(post.over_18).toBe(true);
+        expect(post.crosspost_parent).toEqual({
+          subreddit: "UTAS",
+          permalink: "https://reddit.com/r/UTAS/comments/orig1/is_utas_good/",
+        });
       }
     });
 

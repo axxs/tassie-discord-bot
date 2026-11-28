@@ -209,7 +209,7 @@ SCHEDULE_TIMEZONE=Australia/Hobart
 | `DISCORD_DEFAULT_AVATAR_URL` | ❌       | -                       | Custom webhook avatar URL                   |
 | `DISCORD_ENABLE_THREADING`   | ❌       | `false`                 | Enable Discord thread creation              |
 | `DISCORD_FORUM_CHANNEL`      | ❌       | `false`                 | Whether Discord channel is a forum          |
-| `DISCORD_TAG_MAPPING`        | ❌       | -                       | Map Reddit flairs to Discord forum tag IDs  |
+| `DISCORD_TAG_MAPPING`        | ❌       | -                       | Map Reddit flairs to Discord forum tag IDs. Posts without a mapped flair get the `Image` or `Video` tag by post type, if those names are mapped |
 | `DISCORD_MESSAGE_FORMAT`     | ❌       | `embed`                 | Message format: 'embed' or 'normal'         |
 | `HEALTH_CHECK_PORT`          | ❌       | `3000`                  | Port for health check endpoint              |
 | `STORAGE_FILE_PATH`          | ❌       | `data/posted-ids.json`  | Path to post IDs storage file (.json, must be inside `DATA_DIR`) |

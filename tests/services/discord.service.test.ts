@@ -125,7 +125,7 @@ describe("DiscordService", () => {
                 url: "https://reddit.com/u/testuser",
               }),
               footer: expect.objectContaining({
-                text: "r/test • 42 upvotes • 5 comments",
+                text: "r/test",
               }),
             }),
           ]),
@@ -144,7 +144,7 @@ describe("DiscordService", () => {
         expect.objectContaining({
           embeds: expect.arrayContaining([
             expect.objectContaining({
-              title: expect.stringMatching(/^A{253}\.\.\.$/),
+              title: expect.stringMatching(/^A{255}…$/),
             }),
           ]),
         }),
@@ -162,7 +162,7 @@ describe("DiscordService", () => {
         expect.objectContaining({
           embeds: expect.arrayContaining([
             expect.objectContaining({
-              description: expect.stringMatching(/^B{500}\.\.\.$/),
+              description: expect.stringMatching(/^B{499}…$/),
             }),
           ]),
         }),
@@ -182,7 +182,7 @@ describe("DiscordService", () => {
           embeds: expect.arrayContaining([
             expect.objectContaining({
               description:
-                "🔗 [Link to external content](https://external-site.com/article)",
+                "🔗 [external-site.com](https://external-site.com/article)",
             }),
           ]),
         }),

@@ -13,6 +13,22 @@ import {
   BotError,
 } from "../types";
 import { logger } from "../utils/logger";
+import {
+  classifyPost,
+  DISCORD_THREAD_NAME_LIMIT,
+  PostPresentation,
+  singleLine,
+  truncateAtWord,
+} from "./post-presentation";
+
+/** Longest post text shown in a normal message (Discord allows 2000 in total) */
+const NORMAL_MESSAGE_TEXT_LIMIT = 800;
+
+/** Longest post text shown in an embed description */
+const EMBED_TEXT_LIMIT = 500;
+
+/** Shortest title space kept in a thread name after the prefix and flair */
+const MIN_THREAD_TITLE_LENGTH = 20;
 
 /**
  * Discord colors for embed borders (hex to decimal conversion)
@@ -99,12 +115,27 @@ export class DiscordService {
       await this.enforceRateLimit();
 
       const messageFormat = this.config.messageFormat || "embed";
+      const presentation = classifyPost(post);
+      const threaded = Boolean(
+        this.config.enableThreading && this.config.isForumChannel,
+      );
+
+      const { tags: appliedTags, flairTagged } = threaded
+        ? this.getDiscordTags(post, presentation)
+        : { tags: [], flairTagged: false };
+      const thread = threaded
+        ? this.generateThreadName(post, flairTagged)
+        : undefined;
+
       let payload: DiscordWebhookPayload;
 
       if (messageFormat === "normal") {
-        payload = this.formatRedditPostAsNormalMessage(post);
+        payload = this.formatRedditPostAsNormalMessage(post, presentation, {
+          threaded,
+          threadNameTruncated: thread?.truncated ?? false,
+        });
       } else {
-        const embed = this.formatRedditPostAsEmbed(post);
+        const embed = this.formatRedditPostAsEmbed(post, presentation);
         payload = {
           username: this.config.defaultUsername || "Reddit Bot",
           avatar_url: this.config.defaultAvatarUrl,
@@ -112,10 +143,9 @@ export class DiscordService {
         };
       }
 
-      if (this.config.enableThreading && this.config.isForumChannel) {
-        payload.thread_name = this.generateThreadName(post);
+      if (thread) {
+        payload.thread_name = thread.name;
 
-        const appliedTags = this.mapFlairToDiscordTags(post);
         if (appliedTags.length > 0) {
           payload.applied_tags = appliedTags;
         }
@@ -231,82 +261,158 @@ export class DiscordService {
   }
 
   /**
-   * Format a Reddit post as a normal Discord message
+   * Format a Reddit post as a normal Discord message.
+   *
+   * Layout: title (only when needed), post text, then a details block with
+   * crosspost, link or video lines and the author with a "View on Reddit"
+   * link. Images are sent as embeds that share the post URL, so Discord
+   * shows up to 4 of them as a grid. NSFW and spoiler posts hide text and
+   * images behind Discord spoilers and never unfurl previews.
    *
    * @param post - Reddit post to format
+   * @param presentation - How the post should be presented
+   * @param options - threaded: the message starts a forum thread whose name
+   *   shows the title; threadNameTruncated: that name was cut short
    * @returns Discord webhook payload for normal message
    */
   private formatRedditPostAsNormalMessage(
     post: RedditPost,
+    presentation: PostPresentation,
+    options: { threaded: boolean; threadNameTruncated: boolean },
   ): DiscordWebhookPayload {
-    const mediaInfo = this.getMediaInfo(post);
+    const { sensitive } = presentation;
+    const blocks: string[] = [];
 
-    let content = "";
-
-    if (post.link_flair_text) {
-      content += `**[${post.link_flair_text}]** `;
+    // The thread name already shows the title (and any flair not shown as a
+    // tag), so only repeat it when not threaded or the name was cut short
+    if (!options.threaded || options.threadNameTruncated) {
+      const flair =
+        !options.threaded && post.link_flair_text
+          ? `**[${escapeMarkdown(post.link_flair_text)}]** `
+          : "";
+      blocks.push(`${flair}**${escapeMarkdown(singleLine(post.title))}**`);
     }
 
-    content += `**${post.title}**\n`;
-    content += `🔗 <${post.permalink}>\n\n`;
-
-    if (post.selftext) {
-      const truncatedText =
-        post.selftext.length > 800
-          ? `${post.selftext.substring(0, 800)}...`
-          : post.selftext;
-      content += `${truncatedText}\n\n`;
+    const text = visibleText(post.selftext);
+    if (text) {
+      const shortened = truncateAtWord(text, NORMAL_MESSAGE_TEXT_LIMIT);
+      blocks.push(sensitive ? `||${shortened}||` : shortened);
     }
 
-    content += `📍 **r/${post.subreddit}** • 👤 **u/${post.author}**\n`;
-    content += `👍 ${post.ups} upvotes • 💬 ${post.num_comments} comments`;
+    const details: string[] = [];
 
-    if (post.url !== post.permalink && !mediaInfo.fullImage) {
-      content += `\n🔗 [External link](${post.url})`;
+    if (sensitive) {
+      details.push(post.over_18 ? "⚠️ NSFW" : "⚠️ Spoiler");
+      // Spoilered links unfurl blurred, so images stay hidden until clicked
+      for (const image of presentation.images) {
+        details.push(`||${image}||`);
+      }
     }
+
+    if (post.crosspost_parent) {
+      details.push(
+        `🔁 Crossposted from [r/${post.crosspost_parent.subreddit}](<${post.crosspost_parent.permalink}>)`,
+      );
+    }
+
+    details.push(...this.getLinkLines(post, presentation));
+
+    const viewLink = `[View on Reddit](<${post.permalink}>)`;
+    details.push(
+      isRemovedPlaceholder(post.author)
+        ? viewLink
+        : `👤 u/${escapeMarkdown(post.author)} · ${viewLink}`,
+    );
+    blocks.push(details.join("\n"));
 
     const payload: DiscordWebhookPayload = {
       username: this.config.defaultUsername || "Reddit Bot",
       avatar_url: this.config.defaultAvatarUrl,
-      content,
+      content: blocks.join("\n\n"),
     };
 
-    if (mediaInfo.fullImage) {
-      payload.content += `\n\n${mediaInfo.fullImage}`;
+    if (!sensitive && presentation.images.length > 0) {
+      // Embeds with the same url are merged by Discord into one image grid
+      payload.embeds = presentation.images.map((image) => ({
+        url: post.permalink,
+        image: { url: image },
+      }));
     }
 
     return payload;
   }
 
   /**
+   * Lines for the post's external link, video or extra gallery images
+   *
+   * @param post - Reddit post
+   * @param presentation - How the post should be presented
+   * @returns Zero or more lines of message text
+   */
+  private getLinkLines(
+    post: RedditPost,
+    presentation: PostPresentation,
+  ): string[] {
+    const { kind, linkUrl, linkLabel, sensitive } = presentation;
+    // <url> stops Discord unfurling a preview, which sensitive posts must not show
+    const target = (url: string): string => (sensitive ? `<${url}>` : url);
+
+    switch (kind) {
+      case "link":
+        return linkUrl
+          ? [`🔗 [${escapeMarkdown(linkLabel ?? linkUrl)}](${target(linkUrl)})`]
+          : [];
+      case "external-video":
+        return linkUrl
+          ? [`▶️ [${escapeMarkdown(linkLabel ?? "Video")}](${target(linkUrl)})`]
+          : [];
+      case "reddit-video":
+        return [`▶️ [Watch the video on Reddit](<${post.permalink}>)`];
+      case "gallery": {
+        const more = presentation.totalImages - presentation.images.length;
+        return more > 0
+          ? [`🖼️ +${more} more ${more === 1 ? "image" : "images"} on Reddit`]
+          : [];
+      }
+      default:
+        return [];
+    }
+  }
+
+  /**
    * Format a Reddit post as a Discord embed
    *
    * @param post - Reddit post to format
+   * @param presentation - How the post should be presented
    * @returns Discord embed object
    */
-  private formatRedditPostAsEmbed(post: RedditPost): DiscordEmbed {
-    const color = this.getEmbedColor(post.link_flair_text);
+  private formatRedditPostAsEmbed(
+    post: RedditPost,
+    presentation: PostPresentation,
+  ): DiscordEmbed {
+    const { sensitive } = presentation;
+    const lines: string[] = [];
 
-    let description = "";
-    if (post.selftext) {
-      description =
-        post.selftext.length > 500
-          ? `${post.selftext.substring(0, 500)}...`
-          : post.selftext;
-    } else if (post.url !== post.permalink) {
-      description = `🔗 [Link to external content](${post.url})`;
+    const text = visibleText(post.selftext);
+    if (text) {
+      const shortened = truncateAtWord(text, EMBED_TEXT_LIMIT);
+      lines.push(sensitive ? `||${shortened}||` : shortened);
     }
-
-    const mediaInfo = this.getMediaInfo(post);
+    if (sensitive) {
+      lines.push(post.over_18 ? "⚠️ NSFW" : "⚠️ Spoiler");
+    }
+    if (post.crosspost_parent) {
+      lines.push(
+        `🔁 Crossposted from [r/${post.crosspost_parent.subreddit}](${post.crosspost_parent.permalink})`,
+      );
+    }
+    lines.push(...this.getLinkLines(post, presentation));
 
     const embed: DiscordEmbed = {
-      title:
-        post.title.length > 256
-          ? `${post.title.substring(0, 253)}...`
-          : post.title,
+      title: truncateAtWord(singleLine(post.title), 256),
       url: post.permalink,
-      description,
-      color,
+      description: lines.join("\n\n"),
+      color: this.getEmbedColor(post.link_flair_text),
       timestamp: new Date(post.created_utc * 1000).toISOString(),
       author: {
         name: `u/${post.author}`,
@@ -315,17 +421,21 @@ export class DiscordService {
           "https://www.redditstatic.com/avatars/avatar_default_02_A5A4A4.png",
       },
       footer: {
-        text: `r/${post.subreddit} • ${post.ups} upvotes • ${post.num_comments} comments`,
+        text: `r/${post.subreddit}`,
         icon_url:
           "https://www.redditstatic.com/desktop2x/img/favicon/favicon-96x96.png",
       },
     };
 
-    if (mediaInfo.fullImage) {
-      embed.image = { url: mediaInfo.fullImage };
-    } else if (mediaInfo.thumbnail) {
-      embed.thumbnail = { url: mediaInfo.thumbnail };
+    // Embed images cannot be spoilered, so sensitive posts show none
+    if (!sensitive) {
+      if (presentation.images.length > 0) {
+        embed.image = { url: presentation.images[0] };
+      } else if (this.isValidImageUrl(post.thumbnail)) {
+        embed.thumbnail = { url: post.thumbnail };
+      }
     }
+
     if (post.link_flair_text) {
       embed.fields = [
         {
@@ -359,96 +469,6 @@ export class DiscordService {
     if (flairLower.includes("announcement")) return DISCORD_COLORS.ANNOUNCEMENT;
 
     return DISCORD_COLORS.DEFAULT;
-  }
-
-  /**
-   * Get media information from a Reddit post
-   * Determines the best image/media to display in Discord
-   *
-   * @param post - Reddit post to analyze
-   * @returns Media info with full image and thumbnail URLs
-   */
-  private getMediaInfo(post: RedditPost): {
-    fullImage?: string;
-    thumbnail?: string;
-  } {
-    const result: { fullImage?: string; thumbnail?: string } = {};
-
-    // Only check external URLs for direct images (not Reddit permalinks)
-    if (post.url !== post.permalink && this.isDirectImageUrl(post.url)) {
-      result.fullImage = post.url;
-      logger.debug("Using full-size image from post URL", {
-        postId: post.id,
-        imageUrl: post.url,
-      });
-    }
-
-    if (this.isValidImageUrl(post.thumbnail)) {
-      result.thumbnail = post.thumbnail;
-    }
-
-    return result;
-  }
-
-  /**
-   * Check if a URL is a direct image URL
-   *
-   * @param url - URL to check
-   * @returns True if it's a direct image URL
-   */
-  private isDirectImageUrl(url: string): boolean {
-    if (!url) {
-      return false;
-    }
-
-    try {
-      const parsedUrl = new URL(url);
-      const pathname = parsedUrl.pathname.toLowerCase();
-      const hostname = parsedUrl.hostname.toLowerCase();
-
-      const imageExtensions = [
-        ".jpg",
-        ".jpeg",
-        ".png",
-        ".gif",
-        ".webp",
-        ".bmp",
-        ".svg",
-      ];
-
-      if (imageExtensions.some((ext) => pathname.endsWith(ext))) {
-        return true;
-      }
-
-      if (hostname.includes("i.redd.it")) {
-        return true;
-      }
-
-      if (hostname.includes("i.imgur.com") || hostname.includes("imgur.com")) {
-        return true;
-      }
-      if (hostname.includes("preview.redd.it")) {
-        return true;
-      }
-
-      if (hostname.includes("external-preview.redd.it")) {
-        return true;
-      }
-
-      if (
-        hostname.includes("gyazo.com") ||
-        hostname.includes("postimg.cc") ||
-        hostname.includes("ibb.co") ||
-        hostname.includes("flickr.com") ||
-        hostname.includes("photobucket.com")
-      ) {
-        return true;
-      }
-
-      return false;
-    } catch {
-      return false;
-    }
   }
 
   /**
@@ -685,70 +705,151 @@ export class DiscordService {
   }
 
   /**
-   * Generate a thread name from a Reddit post
-   * Formats the title according to Discord's thread naming requirements
-   * Uses exact Reddit flair text as Discord tags without username suffix
+   * Generate a forum thread name from a Reddit post:
+   * prefix, then "[Flair] " if the flair is not shown as a tag, then the
+   * title. Titles are cut at a word boundary to fit the configured maximum,
+   * which is capped at Discord's 100-character limit.
    *
    * @param post - Reddit post to generate thread name for
-   * @returns Formatted thread name
+   * @param flairTagged - True if the flair is already shown as a forum tag
+   * @returns The thread name, and whether the title had to be shortened
    * @private
    */
-  private generateThreadName(post: RedditPost): string {
-    let threadName = "";
+  private generateThreadName(
+    post: RedditPost,
+    flairTagged: boolean,
+  ): { name: string; truncated: boolean } {
+    const prefix = this.config.threadPrefix ?? "";
+    const flair =
+      post.link_flair_text && !flairTagged
+        ? `[${singleLine(post.link_flair_text)}] `
+        : "";
+    const title = singleLine(post.title);
 
-    // Add prefix if configured
-    if (this.config.threadPrefix) {
-      threadName += this.config.threadPrefix;
+    const maxLength = Math.min(
+      this.config.threadNameMaxLength || DISCORD_THREAD_NAME_LIMIT,
+      DISCORD_THREAD_NAME_LIMIT,
+    );
+    const full = `${prefix}${flair}${title}`;
+    if (full.length <= maxLength) {
+      return { name: full, truncated: false };
     }
 
-    // Add flair if available - keep exact text from Reddit
-    if (post.link_flair_text) {
-      threadName += `[${post.link_flair_text}] `;
-    }
-
-    threadName += post.title;
-
-    const maxLength = this.config.threadNameMaxLength || 80;
-    if (threadName.length > maxLength) {
-      threadName = threadName.substring(0, maxLength - 3) + "...";
-    }
-
-    threadName = threadName.replace(/\n/g, " ").replace(/\s+/g, " ").trim();
-
-    return threadName;
+    const titleSpace = Math.max(
+      maxLength - prefix.length - flair.length,
+      MIN_THREAD_TITLE_LENGTH,
+    );
+    const name = `${prefix}${flair}${truncateAtWord(title, titleSpace)}`;
+    return {
+      name: name.slice(0, DISCORD_THREAD_NAME_LIMIT),
+      truncated: true,
+    };
   }
 
   /**
-   * Map Reddit flair text to Discord tag IDs
-   * Uses the configured tag mapping to find matching Discord tags
+   * Choose the Discord forum tags for a post. A flair with a mapped tag wins.
+   * Otherwise image and gallery posts get the "Image" tag and video posts
+   * the "Video" tag, if those names are in the tag mapping.
    *
    * @param post - Reddit post with potential flair
-   * @returns Array of Discord tag IDs to apply (max 5)
+   * @param presentation - How the post will be presented
+   * @returns Tag IDs to apply, and whether the flair itself was mapped
    * @private
    */
-  private mapFlairToDiscordTags(post: RedditPost): string[] {
-    if (!this.config.tagMapping || !post.link_flair_text) {
-      return [];
+  private getDiscordTags(
+    post: RedditPost,
+    presentation: PostPresentation,
+  ): { tags: string[]; flairTagged: boolean } {
+    const mapping = this.config.tagMapping;
+    if (!mapping) {
+      return { tags: [], flairTagged: false };
     }
 
-    const flairText = post.link_flair_text.trim();
-    const tagId = this.config.tagMapping[flairText];
+    const flairText = post.link_flair_text?.trim();
+    if (flairText) {
+      const tagId = mapping[flairText];
+      if (tagId) {
+        logger.debug("Mapped Reddit flair to Discord tag", {
+          postId: post.id,
+          flairText,
+          tagId,
+        });
+        return { tags: [tagId], flairTagged: true };
+      }
 
-    if (tagId) {
-      logger.debug("Mapped Reddit flair to Discord tag", {
+      logger.debug("No Discord tag mapping found for Reddit flair", {
         postId: post.id,
         flairText,
-        tagId,
+        availableMappings: Object.keys(mapping),
       });
-      return [tagId];
     }
 
-    logger.debug("No Discord tag mapping found for Reddit flair", {
-      postId: post.id,
-      flairText,
-      availableMappings: Object.keys(this.config.tagMapping),
-    });
+    const typeTag = {
+      image: "Image",
+      gallery: "Image",
+      "reddit-video": "Video",
+      "external-video": "Video",
+    }[presentation.kind as string];
+    const tagId = typeTag ? findTagId(mapping, typeTag) : undefined;
+    if (tagId) {
+      logger.debug("Applied Discord tag from post type", {
+        postId: post.id,
+        kind: presentation.kind,
+        tagId,
+      });
+      return { tags: [tagId], flairTagged: false };
+    }
 
-    return [];
+    return { tags: [], flairTagged: false };
   }
+}
+
+/**
+ * Find a tag ID by name in the tag mapping, ignoring case
+ *
+ * @param mapping - Flair text to tag ID mapping
+ * @param name - Tag name to look for, e.g. "Image"
+ * @returns The tag ID, or undefined if the mapping has no such name
+ */
+function findTagId(
+  mapping: Record<string, string>,
+  name: string,
+): string | undefined {
+  const key = Object.keys(mapping).find(
+    (k) => k.trim().toLowerCase() === name.toLowerCase(),
+  );
+  return key ? mapping[key] : undefined;
+}
+
+/**
+ * True for the text Reddit shows in place of deleted or removed content
+ *
+ * @param text - Post text or author name
+ * @returns True if the value is "[deleted]" or "[removed]"
+ */
+function isRemovedPlaceholder(text: string): boolean {
+  return text === "[deleted]" || text === "[removed]";
+}
+
+/**
+ * Post text worth showing: trimmed, and empty for deleted or removed posts
+ *
+ * @param selftext - Post text from Reddit
+ * @returns Text to show, or "" if there is none
+ */
+function visibleText(selftext: string): string {
+  const text = selftext.trim();
+  return isRemovedPlaceholder(text) ? "" : text;
+}
+
+/**
+ * Escape Discord's inline markdown characters so titles and names show as
+ * typed. Line-start syntax (#, -, >) is not escaped: these values never
+ * start a line.
+ *
+ * @param text - Text to escape
+ * @returns Escaped text
+ */
+function escapeMarkdown(text: string): string {
+  return text.replace(/([\\*_~`|[\]])/g, "\\$1");
 }

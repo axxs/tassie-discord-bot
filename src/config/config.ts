@@ -157,7 +157,7 @@ function loadDiscordConfig(): DiscordConfig {
     threadPrefix: process.env.DISCORD_THREAD_PREFIX,
     isForumChannel: process.env.DISCORD_FORUM_CHANNEL === "true",
     threadNameMaxLength: parseInt(
-      process.env.DISCORD_THREAD_NAME_MAX_LENGTH || "80",
+      process.env.DISCORD_THREAD_NAME_MAX_LENGTH || "100",
       10,
     ),
     tagMapping,

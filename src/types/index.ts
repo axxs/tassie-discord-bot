@@ -30,6 +30,29 @@ export interface RedditPost {
   created_utc: number;
   /** Name of the subreddit (without r/ prefix) */
   subreddit: string;
+  /** True for text (self) posts */
+  is_self?: boolean;
+  /** True for videos hosted on Reddit (v.redd.it) */
+  is_video?: boolean;
+  /** Reddit's guess at the content type, e.g. "image", "rich:video", "link" */
+  post_hint?: string;
+  /** Domain of the post URL, e.g. "youtube.com" or "self.tasmania" */
+  domain?: string;
+  /** True if the post is marked NSFW */
+  over_18?: boolean;
+  /** True if the post is marked as a spoiler */
+  spoiler?: boolean;
+  /** Full-size image URLs of a gallery post, in gallery order */
+  gallery_images?: string[];
+  /** Full-size preview image Reddit generated for the post, if any */
+  preview_image?: string;
+  /** Original post, if this post is a crosspost */
+  crosspost_parent?: {
+    /** Subreddit of the original post (without r/ prefix) */
+    subreddit: string;
+    /** Absolute URL of the original post */
+    permalink: string;
+  };
 }
 
 /**
