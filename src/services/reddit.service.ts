@@ -1,19 +1,50 @@
 /**
- * Reddit API service using snoowrap
+ * Reddit API service
  * Handles fetching posts from Reddit, filtering, and rate limiting
  */
 
-import Snoowrap from "snoowrap";
+import axios from "axios";
 import { RedditPost, RedditConfig, Result, BotError } from "../types";
 import { logger } from "../utils/logger";
 import { RedditOAuth2Manager } from "../utils/oauth";
 
+const REDDIT_API_BASE = "https://oauth.reddit.com";
+const REQUEST_TIMEOUT_MS = 30000;
+const RETRY_STATUS_CODES = [502, 503, 504, 522];
+const MAX_RETRY_ATTEMPTS = 3;
+
+/**
+ * Subset of the fields Reddit returns for a submission (kind "t3")
+ */
+interface RedditSubmissionData {
+  id: string;
+  title: string;
+  author: string;
+  url: string;
+  selftext?: string;
+  permalink: string;
+  thumbnail?: string;
+  link_flair_text?: string | null;
+  ups: number;
+  num_comments: number;
+  created_utc: number;
+  subreddit: string;
+}
+
+/**
+ * Reddit listing response shape
+ */
+interface RedditListing {
+  data: {
+    children: Array<{ kind: string; data: RedditSubmissionData }>;
+  };
+}
+
 /**
  * Service class for interacting with the Reddit API
- * Uses snoowrap library for Reddit API integration
+ * Calls Reddit's OAuth API directly with axios
  */
 export class RedditService {
-  private client: Snoowrap | null = null;
   private config: RedditConfig;
   private oauthManager: RedditOAuth2Manager;
   private lastRequestTime = 0;
@@ -36,36 +67,6 @@ export class RedditService {
   }
 
   /**
-   * Initialize the snoowrap client with OAuth2 token
-   * Called lazily when first API call is made
-   *
-   * @param accessToken - Valid OAuth2 access token
-   */
-  private initializeClient(accessToken: string): void {
-    if (!this.client) {
-      this.client = new Snoowrap({
-        userAgent: this.config.userAgent,
-        clientId: this.config.clientId,
-        clientSecret: this.config.clientSecret,
-        accessToken: accessToken,
-      });
-
-      this.client.config({
-        requestDelay: this.rateLimitDelay,
-        requestTimeout: 30000, // 30 second timeout
-        continueAfterRatelimitError: true,
-        retryErrorCodes: [502, 503, 504, 522],
-        maxRetryAttempts: 3,
-      });
-
-      logger.debug("Reddit client initialized with OAuth2 token");
-    } else {
-      // Update existing client with new token
-      this.client.accessToken = accessToken;
-    }
-  }
-
-  /**
    * Fetch new posts from the configured subreddit
    *
    * @param limit - Maximum number of posts to fetch (defaults to config value)
@@ -84,9 +85,6 @@ export class RedditService {
         };
       }
 
-      // Initialize client with access token
-      this.initializeClient(tokenResult.data);
-
       const postLimit = limit ?? this.config.postLimit;
 
       logger.debug("Fetching posts from Reddit", {
@@ -94,8 +92,10 @@ export class RedditService {
         limit: postLimit,
       });
 
-      const subreddit = this.client!.getSubreddit(this.config.subreddit);
-      const submissions = await subreddit.getNew({ limit: postLimit });
+      const submissions = await this.getNewSubmissions(
+        tokenResult.data,
+        postLimit,
+      );
 
       const posts: RedditPost[] = submissions.map((submission) =>
         this.convertToRedditPost(submission),
@@ -186,16 +186,67 @@ export class RedditService {
   }
 
   /**
-   * Convert snoowrap Submission to our RedditPost interface
+   * Fetch the newest submissions from the configured subreddit.
+   * Retries transient gateway errors (502/503/504/522) up to 3 times.
    *
-   * @param submission - Snoowrap submission object
+   * @param accessToken - Valid OAuth2 access token
+   * @param limit - Maximum number of submissions to fetch
+   * @returns Array of raw submission data
+   */
+  private async getNewSubmissions(
+    accessToken: string,
+    limit: number,
+  ): Promise<RedditSubmissionData[]> {
+    const url = `${REDDIT_API_BASE}/r/${encodeURIComponent(this.config.subreddit)}/new`;
+
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const response = await axios.get<RedditListing>(url, {
+          params: { limit, raw_json: 1 },
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "User-Agent": this.config.userAgent,
+          },
+          timeout: REQUEST_TIMEOUT_MS,
+          maxRedirects: 0,
+        });
+
+        return response.data.data.children
+          .filter((child) => child.kind === "t3")
+          .map((child) => child.data);
+      } catch (error) {
+        const status = axios.isAxiosError(error)
+          ? error.response?.status
+          : undefined;
+        const retryable =
+          status !== undefined && RETRY_STATUS_CODES.includes(status);
+
+        if (!retryable || attempt >= MAX_RETRY_ATTEMPTS) {
+          throw error;
+        }
+
+        const delay = this.rateLimitDelay * attempt;
+        logger.warn("Reddit request failed, retrying", {
+          status,
+          attempt,
+          delay,
+        });
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      }
+    }
+  }
+
+  /**
+   * Convert Reddit submission data to our RedditPost interface
+   *
+   * @param submission - Raw submission data from the Reddit API
    * @returns RedditPost object
    */
-  private convertToRedditPost(submission: Snoowrap.Submission): RedditPost {
+  private convertToRedditPost(submission: RedditSubmissionData): RedditPost {
     return {
       id: submission.id,
       title: submission.title,
-      author: submission.author.name,
+      author: submission.author,
       url: submission.url,
       selftext: submission.selftext || "",
       permalink: `https://reddit.com${submission.permalink}`,
@@ -204,7 +255,7 @@ export class RedditService {
       ups: submission.ups,
       num_comments: submission.num_comments,
       created_utc: submission.created_utc,
-      subreddit: submission.subreddit.display_name,
+      subreddit: submission.subreddit,
     };
   }
 
@@ -235,7 +286,7 @@ export class RedditService {
     try {
       logger.info("Testing Reddit connection");
 
-      // Get valid access token and initialize client
+      // Get valid access token
       const tokenResult = await this.oauthManager.getValidAccessToken();
       if (!tokenResult.success) {
         return {
@@ -244,10 +295,7 @@ export class RedditService {
         };
       }
 
-      this.initializeClient(tokenResult.data);
-
-      const subreddit = this.client!.getSubreddit(this.config.subreddit);
-      await subreddit.getNew({ limit: 1 });
+      await this.getNewSubmissions(tokenResult.data, 1);
 
       logger.info("Reddit connection test successful", {
         subreddit: this.config.subreddit,

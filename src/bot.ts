@@ -123,7 +123,8 @@ export class RedditDiscordBot {
       await this.performSync();
 
       // Schedule regular syncs
-      this.cronJob = cron.schedule(
+      // createTask returns a stopped task (node-cron v4); started below
+      this.cronJob = cron.createTask(
         this.config.schedule.cronExpression,
         async () => {
           if (!this.isShuttingDown) {
@@ -131,7 +132,6 @@ export class RedditDiscordBot {
           }
         },
         {
-          scheduled: false,
           timezone: this.config.schedule.timezone,
         },
       );

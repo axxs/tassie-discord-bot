@@ -6,19 +6,24 @@
 import { promises as fs } from "fs";
 import path from "path";
 import { StorageData, BotError, Result } from "../types";
+import { resolveDataFilePath } from "./paths";
 
 /**
- * Default storage data structure
+ * Build a fresh default storage data structure.
+ * A new object each time, so instances never share the postedIds array.
  */
-const DEFAULT_STORAGE_DATA: StorageData = {
-  postedIds: [],
-  version: 1,
-  metadata: {
-    totalProcessed: 0,
-    createdAt: Date.now(),
-    lastUpdated: Date.now(),
-  },
-};
+function createDefaultStorageData(): StorageData {
+  const now = Date.now();
+  return {
+    postedIds: [],
+    version: 1,
+    metadata: {
+      totalProcessed: 0,
+      createdAt: now,
+      lastUpdated: now,
+    },
+  };
+}
 
 /**
  * Storage class for managing posted Reddit IDs
@@ -33,10 +38,12 @@ export class RedditStorage {
    * Creates a new RedditStorage instance
    *
    * @param filePath - Path to the storage JSON file
+   * @param baseDir - Directory the file must live under (defaults to the working directory)
+   * @throws Error if filePath is outside baseDir or is not a .json file
    */
-  constructor(filePath: string) {
-    this.filePath = path.resolve(filePath);
-    this.data = { ...DEFAULT_STORAGE_DATA };
+  constructor(filePath: string, baseDir?: string) {
+    this.filePath = resolveDataFilePath(filePath, baseDir);
+    this.data = createDefaultStorageData();
   }
 
   /**
@@ -331,10 +338,14 @@ export class RedditStorage {
  * Create a new RedditStorage instance
  *
  * @param filePath - Path to the storage JSON file
+ * @param baseDir - Directory the file must live under (defaults to the working directory)
  * @returns New RedditStorage instance
  */
-export function createStorage(filePath: string): RedditStorage {
-  return new RedditStorage(filePath);
+export function createStorage(
+  filePath: string,
+  baseDir?: string,
+): RedditStorage {
+  return new RedditStorage(filePath, baseDir);
 }
 
 /**
@@ -346,13 +357,15 @@ export function createStorage(filePath: string): RedditStorage {
  *
  * @param filePath - Path to storage file
  * @param postId - Post ID to check
+ * @param baseDir - Directory the file must live under (defaults to the working directory)
  * @returns Promise resolving to boolean
  */
 export async function hasPostIdInFile(
   filePath: string,
   postId: string,
+  baseDir?: string,
 ): Promise<boolean> {
-  const storage = new RedditStorage(filePath);
+  const storage = new RedditStorage(filePath, baseDir);
   return await storage.hasPostId(postId);
 }
 
@@ -361,13 +374,15 @@ export async function hasPostIdInFile(
  *
  * @param filePath - Path to storage file
  * @param postId - Post ID to add
+ * @param baseDir - Directory the file must live under (defaults to the working directory)
  * @returns Promise resolving to success/failure result
  */
 export async function addPostIdToFile(
   filePath: string,
   postId: string,
+  baseDir?: string,
 ): Promise<Result<void>> {
-  const storage = new RedditStorage(filePath);
+  const storage = new RedditStorage(filePath, baseDir);
   return await storage.addPostId(postId);
 }
 
@@ -375,12 +390,14 @@ export async function addPostIdToFile(
  * Load storage data from file
  *
  * @param filePath - Path to storage file
+ * @param baseDir - Directory the file must live under (defaults to the working directory)
  * @returns Promise resolving to storage data or error
  */
 export async function loadStorageFromFile(
   filePath: string,
+  baseDir?: string,
 ): Promise<Result<StorageData>> {
-  const storage = new RedditStorage(filePath);
+  const storage = new RedditStorage(filePath, baseDir);
   return await storage.load();
 }
 

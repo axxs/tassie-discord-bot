@@ -15,6 +15,9 @@ import {
 } from "../../src/utils/storage";
 import { withTempFile } from "../setup";
 
+// Tests write under /tmp, so allow it as the storage base directory
+const TMP_BASE = "/tmp";
+
 // Mock logger to prevent console output during tests
 jest.mock("../../src/utils/logger", () => ({
   logger: {
@@ -30,7 +33,7 @@ describe("RedditStorage", () => {
   let storage: RedditStorage;
 
   beforeEach(() => {
-    storage = new RedditStorage(testFilePath);
+    storage = new RedditStorage(testFilePath, TMP_BASE);
   });
 
   afterEach(async () => {
@@ -46,6 +49,36 @@ describe("RedditStorage", () => {
     it("should create storage instance with resolved file path", () => {
       const storage = new RedditStorage("./test.json");
       expect(storage).toBeInstanceOf(RedditStorage);
+    });
+
+    it("should reject paths outside the base directory", () => {
+      expect(() => new RedditStorage("/etc/passwd.json", TMP_BASE)).toThrow(
+        /outside the allowed directory/,
+      );
+      expect(
+        () => new RedditStorage("/tmp/../etc/storage.json", TMP_BASE),
+      ).toThrow(/outside the allowed directory/);
+      expect(() => new RedditStorage("../storage.json")).toThrow(
+        /outside the allowed directory/,
+      );
+    });
+
+    it("should reject files that are not .json", () => {
+      expect(() => new RedditStorage("/tmp/storage.txt", TMP_BASE)).toThrow(
+        /must be a \.json file/,
+      );
+    });
+
+    it("should not share data between instances", async () => {
+      const otherPath = "/tmp/test-storage-other.json";
+      const first = new RedditStorage(testFilePath, TMP_BASE);
+      const second = new RedditStorage(otherPath, TMP_BASE);
+      try {
+        await first.addPostId("only-in-first");
+        expect(await second.getPostedIds()).toEqual([]);
+      } finally {
+        await fs.unlink(otherPath).catch(() => {});
+      }
     });
 
     it("should initialise with default data structure", () => {
@@ -200,7 +233,7 @@ describe("RedditStorage", () => {
 
     it("should create directory if it doesn't exist", async () => {
       const deepPath = "/tmp/deep/nested/path/storage.json";
-      const deepStorage = new RedditStorage(deepPath);
+      const deepStorage = new RedditStorage(deepPath, TMP_BASE);
 
       await deepStorage.load();
       const result = await deepStorage.save();
@@ -213,7 +246,7 @@ describe("RedditStorage", () => {
 
     it("should handle write permission errors", async () => {
       const readOnlyPath = "/root/readonly-storage.json"; // Typically unwritable
-      const readOnlyStorage = new RedditStorage(readOnlyPath);
+      const readOnlyStorage = new RedditStorage(readOnlyPath, "/");
 
       await readOnlyStorage.load().catch(() => {}); // May fail to load, that's ok
       const result = await readOnlyStorage.save();
@@ -284,7 +317,7 @@ describe("RedditStorage", () => {
       await storage.addPostId("persistent-post");
 
       // Create new storage instance to test persistence
-      const newStorage = new RedditStorage(testFilePath);
+      const newStorage = new RedditStorage(testFilePath, TMP_BASE);
       await newStorage.load();
 
       expect(await newStorage.hasPostId("persistent-post")).toBe(true);
@@ -440,7 +473,7 @@ describe("RedditStorage", () => {
       await storage.clear();
 
       // Create new storage instance
-      const newStorage = new RedditStorage(testFilePath);
+      const newStorage = new RedditStorage(testFilePath, TMP_BASE);
       await newStorage.load();
 
       expect(await newStorage.getPostedIds()).toHaveLength(0);
@@ -474,7 +507,7 @@ describe("RedditStorage", () => {
       const originalLastCheck = await storage.getLastCheck();
 
       // Create new storage instance
-      const newStorage = new RedditStorage(testFilePath);
+      const newStorage = new RedditStorage(testFilePath, TMP_BASE);
       await newStorage.load();
 
       const persistedLastCheck = await newStorage.getLastCheck();
@@ -491,7 +524,10 @@ describe("RedditStorage", () => {
 
     it("should handle load failure in operations", async () => {
       // Create storage with invalid path to force load failure
-      const invalidStorage = new RedditStorage("/invalid/path/storage.json");
+      const invalidStorage = new RedditStorage(
+        "/invalid/path/storage.json",
+        "/",
+      );
 
       await expect(invalidStorage.hasPostId("test")).rejects.toThrow();
     });
@@ -575,19 +611,23 @@ describe("utility functions", () => {
 
   describe("createStorage", () => {
     it("should create RedditStorage instance", () => {
-      const storage = createStorage(testFilePath);
+      const storage = createStorage(testFilePath, TMP_BASE);
       expect(storage).toBeInstanceOf(RedditStorage);
     });
   });
 
   describe("hasPostIdInFile", () => {
     it("should check post ID in file", async () => {
-      const storage = createStorage(testFilePath);
+      const storage = createStorage(testFilePath, TMP_BASE);
       await storage.load();
       await storage.addPostId("test-id");
 
-      const hasId = await hasPostIdInFile(testFilePath, "test-id");
-      const hasNotId = await hasPostIdInFile(testFilePath, "not-exist");
+      const hasId = await hasPostIdInFile(testFilePath, "test-id", TMP_BASE);
+      const hasNotId = await hasPostIdInFile(
+        testFilePath,
+        "not-exist",
+        TMP_BASE,
+      );
 
       expect(hasId).toBe(true);
       expect(hasNotId).toBe(false);
@@ -596,11 +636,11 @@ describe("utility functions", () => {
 
   describe("addPostIdToFile", () => {
     it("should add post ID to file", async () => {
-      const result = await addPostIdToFile(testFilePath, "new-id");
+      const result = await addPostIdToFile(testFilePath, "new-id", TMP_BASE);
 
       expect(result).toBeSuccessResult();
 
-      const hasId = await hasPostIdInFile(testFilePath, "new-id");
+      const hasId = await hasPostIdInFile(testFilePath, "new-id", TMP_BASE);
       expect(hasId).toBe(true);
     });
   });
@@ -608,9 +648,9 @@ describe("utility functions", () => {
   describe("loadStorageFromFile", () => {
     it("should load storage data from file", async () => {
       // First create some data
-      await addPostIdToFile(testFilePath, "test-data");
+      await addPostIdToFile(testFilePath, "test-data", TMP_BASE);
 
-      const result = await loadStorageFromFile(testFilePath);
+      const result = await loadStorageFromFile(testFilePath, TMP_BASE);
 
       expect(result).toBeSuccessResult();
       if (result.success) {
@@ -623,7 +663,7 @@ describe("utility functions", () => {
 describe("integration tests", () => {
   it("should work with withTempFile utility", async () => {
     await withTempFile("/tmp/integration-test.json", async () => {
-      const storage = createStorage("/tmp/integration-test.json");
+      const storage = createStorage("/tmp/integration-test.json", TMP_BASE);
       await storage.load();
       await storage.addPostId("integration-test");
 
@@ -635,7 +675,7 @@ describe("integration tests", () => {
     const tempFile = "/tmp/workflow-test.json";
 
     try {
-      const storage = createStorage(tempFile);
+      const storage = createStorage(tempFile, TMP_BASE);
 
       // 1. Load empty storage
       await storage.load();
@@ -658,7 +698,7 @@ describe("integration tests", () => {
       expect(stats?.totalProcessed).toBe(3);
 
       // 6. Create new instance and verify persistence
-      const newStorage = createStorage(tempFile);
+      const newStorage = createStorage(tempFile, TMP_BASE);
       await newStorage.load();
       expect(await newStorage.getPostedIds()).toHaveLength(3);
       expect(await newStorage.hasPostId("post1")).toBe(true);

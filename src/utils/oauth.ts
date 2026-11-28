@@ -5,9 +5,10 @@
 
 import axios from "axios";
 import { promises as fs } from "fs";
-import { join } from "path";
+import { dirname, join } from "path";
 import { Result, BotError, RedditConfig } from "../types";
 import { logger } from "./logger";
+import { resolveDataFilePath } from "./paths";
 
 /**
  * OAuth2 token response from Reddit API
@@ -38,10 +39,18 @@ export class RedditOAuth2Manager {
   private config: RedditConfig;
   private tokenFilePath: string;
 
-  constructor(config: RedditConfig, tokenFilePath?: string) {
+  /**
+   * @param config - Reddit API configuration
+   * @param tokenFilePath - Token file path (defaults to data/reddit-tokens.json)
+   * @param baseDir - Directory the token file must live under (defaults to the working directory)
+   * @throws Error if tokenFilePath is outside baseDir or is not a .json file
+   */
+  constructor(config: RedditConfig, tokenFilePath?: string, baseDir?: string) {
     this.config = config;
-    this.tokenFilePath =
-      tokenFilePath || join(process.cwd(), "data", "reddit-tokens.json");
+    this.tokenFilePath = resolveDataFilePath(
+      tokenFilePath || join("data", "reddit-tokens.json"),
+      baseDir,
+    );
   }
 
   /**
@@ -372,7 +381,7 @@ export class RedditOAuth2Manager {
    * Save token data to file
    */
   private async saveTokenData(tokenData: StoredTokenData): Promise<void> {
-    const dir = join(this.tokenFilePath, "..");
+    const dir = dirname(this.tokenFilePath);
     await fs.mkdir(dir, { recursive: true });
 
     await fs.writeFile(

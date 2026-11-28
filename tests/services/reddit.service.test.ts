@@ -8,23 +8,56 @@ import type { RedditConfig } from "../../src/types";
 import { RedditService } from "../../src/services/reddit.service";
 import { createMockRedditPost } from "../setup";
 
-// Mock snoowrap module
-const mockGetNew = jest.fn() as jest.MockedFunction<
-  (options?: { limit?: number }) => Promise<unknown[]>
+// Mock axios: only axios.get is used for Reddit requests
+const mockAxiosGet = jest.fn() as jest.MockedFunction<
+  (url: string, config?: Record<string, unknown>) => Promise<unknown>
 >;
-const mockGetSubreddit = jest.fn(() => ({
-  getNew: mockGetNew,
-}));
-const mockConfig = jest.fn() as jest.MockedFunction<
-  (options: Record<string, unknown>) => void
->;
-
-jest.mock("snoowrap", () => {
-  return jest.fn().mockImplementation(() => ({
-    getSubreddit: mockGetSubreddit,
-    config: mockConfig,
-  }));
+jest.mock("axios", () => {
+  const actual = jest.requireActual("axios") as typeof import("axios");
+  return {
+    __esModule: true,
+    default: {
+      get: (url: string, config?: Record<string, unknown>): Promise<unknown> =>
+        mockAxiosGet(url, config),
+      isAxiosError: actual.default.isAxiosError,
+    },
+  };
 });
+
+// Mock OAuth manager so tests never touch the token file or network
+const mockGetValidAccessToken = jest.fn() as jest.MockedFunction<
+  () => Promise<
+    { success: true; data: string } | { success: false; error: unknown }
+  >
+>;
+jest.mock("../../src/utils/oauth", () => ({
+  RedditOAuth2Manager: jest.fn().mockImplementation(() => ({
+    getValidAccessToken: (): ReturnType<typeof mockGetValidAccessToken> =>
+      mockGetValidAccessToken(),
+  })),
+}));
+
+/**
+ * Wrap raw submission data in a Reddit listing response
+ */
+const listing = (
+  submissions: Record<string, unknown>[],
+): { data: { data: { children: { kind: string; data: unknown }[] } } } => ({
+  data: {
+    data: { children: submissions.map((data) => ({ kind: "t3", data })) },
+  },
+});
+
+/**
+ * Build an axios-style HTTP error with the given status code
+ */
+const httpError = (
+  status: number,
+): Error & { isAxiosError: boolean; response: { status: number } } =>
+  Object.assign(new Error(`Request failed with status code ${status}`), {
+    isAxiosError: true,
+    response: { status },
+  });
 
 // Mock logger to prevent console output during tests
 jest.mock("../../src/utils/logger", () => ({
@@ -43,9 +76,12 @@ describe("RedditService", () => {
   beforeEach(() => {
     // Reset mocks
     jest.clearAllMocks();
-    mockGetNew.mockReset();
-    mockGetSubreddit.mockReset();
-    mockConfig.mockReset();
+    mockAxiosGet.mockReset();
+    mockGetValidAccessToken.mockReset();
+    mockGetValidAccessToken.mockResolvedValue({
+      success: true,
+      data: "test_access_token",
+    });
 
     // Create mock configuration
     mockRedditConfig = {
@@ -67,16 +103,6 @@ describe("RedditService", () => {
       expect(redditService.getSubreddit()).toBe("test");
       expect(redditService.getPostLimit()).toBe(25);
     });
-
-    it("should configure snoowrap client with correct settings", () => {
-      expect(mockConfig).toHaveBeenCalledWith({
-        requestDelay: 2000,
-        requestTimeout: 30000,
-        continueAfterRatelimitError: true,
-        retryErrorCodes: [502, 503, 504, 522],
-        maxRetryAttempts: 3,
-      });
-    });
   });
 
   describe("fetchNewPosts", () => {
@@ -86,7 +112,7 @@ describe("RedditService", () => {
         {
           id: "post1",
           title: "Test Post 1",
-          author: { name: "user1" },
+          author: "user1",
           url: "https://reddit.com/r/test/comments/post1",
           selftext: "Test content 1",
           permalink: "/r/test/comments/post1",
@@ -95,12 +121,12 @@ describe("RedditService", () => {
           ups: 10,
           num_comments: 2,
           created_utc: 1640995200,
-          subreddit: { display_name: "test" },
+          subreddit: "test",
         },
         {
           id: "post2",
           title: "Test Post 2",
-          author: { name: "user2" },
+          author: "user2",
           url: "https://example.com/external",
           selftext: "",
           permalink: "/r/test/comments/post2",
@@ -109,11 +135,11 @@ describe("RedditService", () => {
           ups: 25,
           num_comments: 5,
           created_utc: 1640998800,
-          subreddit: { display_name: "test" },
+          subreddit: "test",
         },
       ];
 
-      mockGetNew.mockResolvedValue(mockSubmissions);
+      mockAxiosGet.mockResolvedValue(listing(mockSubmissions));
 
       // Execute test
       const result = await redditService.fetchNewPosts();
@@ -140,23 +166,35 @@ describe("RedditService", () => {
         });
       }
 
-      // Verify API calls
-      expect(mockGetSubreddit).toHaveBeenCalledWith("test");
-      expect(mockGetNew).toHaveBeenCalledWith({ limit: 25 });
+      // Verify API call
+      expect(mockAxiosGet).toHaveBeenCalledWith(
+        "https://oauth.reddit.com/r/test/new",
+        expect.objectContaining({
+          params: { limit: 25, raw_json: 1 },
+          headers: {
+            Authorization: "Bearer test_access_token",
+            "User-Agent": "TestBot/1.0.0 by u/test",
+          },
+          timeout: 30000,
+        }),
+      );
     });
 
     it("should respect custom post limit", async () => {
-      mockGetNew.mockResolvedValue([]);
+      mockAxiosGet.mockResolvedValue(listing([]));
 
       const result = await redditService.fetchNewPosts(10);
 
       expect(result).toBeSuccessResult();
-      expect(mockGetNew).toHaveBeenCalledWith({ limit: 10 });
+      expect(mockAxiosGet).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ params: { limit: 10, raw_json: 1 } }),
+      );
     });
 
     it("should handle Reddit API errors", async () => {
       const mockError = new Error("Reddit API Error");
-      mockGetNew.mockRejectedValue(mockError);
+      mockAxiosGet.mockRejectedValue(mockError);
 
       const result = await redditService.fetchNewPosts();
 
@@ -174,8 +212,100 @@ describe("RedditService", () => {
       }
     });
 
+    it("should ignore listing entries that are not submissions", async () => {
+      mockAxiosGet.mockResolvedValue({
+        data: {
+          data: {
+            children: [
+              { kind: "t1", data: { id: "comment1" } },
+              {
+                kind: "t3",
+                data: {
+                  id: "post1",
+                  title: "A post",
+                  author: "user1",
+                  url: "https://example.com",
+                  permalink: "/r/test/comments/post1",
+                  ups: 1,
+                  num_comments: 0,
+                  created_utc: 1640995200,
+                  subreddit: "test",
+                },
+              },
+            ],
+          },
+        },
+      });
+
+      const result = await redditService.fetchNewPosts();
+
+      expect(result).toBeSuccessResult();
+      if (result.success) {
+        expect(result.data.map((p) => p.id)).toEqual(["post1"]);
+      }
+    });
+
+    it("should retry transient gateway errors and then succeed", async () => {
+      jest.useFakeTimers();
+      try {
+        mockAxiosGet
+          .mockRejectedValueOnce(httpError(503))
+          .mockResolvedValueOnce(listing([]));
+
+        const resultPromise = redditService.fetchNewPosts();
+        await jest.runAllTimersAsync();
+        const result = await resultPromise;
+
+        expect(result).toBeSuccessResult();
+        expect(mockAxiosGet).toHaveBeenCalledTimes(2);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it("should give up after 3 attempts on repeated gateway errors", async () => {
+      jest.useFakeTimers();
+      try {
+        mockAxiosGet.mockRejectedValue(httpError(502));
+
+        const resultPromise = redditService.fetchNewPosts();
+        await jest.runAllTimersAsync();
+        const result = await resultPromise;
+
+        expect(result).toBeErrorResult();
+        expect(mockAxiosGet).toHaveBeenCalledTimes(3);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it("should not retry non-transient errors", async () => {
+      mockAxiosGet.mockRejectedValue(httpError(403));
+
+      const result = await redditService.fetchNewPosts();
+
+      expect(result).toBeErrorResult();
+      expect(mockAxiosGet).toHaveBeenCalledTimes(1);
+    });
+
+    it("should return the OAuth error when no token is available", async () => {
+      const oauthError = { message: "No tokens", code: "OAUTH_NO_TOKENS" };
+      mockGetValidAccessToken.mockResolvedValue({
+        success: false,
+        error: oauthError,
+      });
+
+      const result = await redditService.fetchNewPosts();
+
+      expect(result).toBeErrorResult();
+      if (!result.success) {
+        expect(result.error).toBe(oauthError);
+      }
+      expect(mockAxiosGet).not.toHaveBeenCalled();
+    });
+
     it("should return empty array when no posts found", async () => {
-      mockGetNew.mockResolvedValue([]);
+      mockAxiosGet.mockResolvedValue(listing([]));
 
       const result = await redditService.fetchNewPosts();
 
@@ -308,7 +438,7 @@ describe("RedditService", () => {
 
   describe("testConnection", () => {
     it("should successfully test Reddit connection", async () => {
-      mockGetNew.mockResolvedValue([]);
+      mockAxiosGet.mockResolvedValue(listing([]));
 
       const result = await redditService.testConnection();
 
@@ -317,13 +447,15 @@ describe("RedditService", () => {
         expect(result.data).toBe(true);
       }
 
-      expect(mockGetSubreddit).toHaveBeenCalledWith("test");
-      expect(mockGetNew).toHaveBeenCalledWith({ limit: 1 });
+      expect(mockAxiosGet).toHaveBeenCalledWith(
+        "https://oauth.reddit.com/r/test/new",
+        expect.objectContaining({ params: { limit: 1, raw_json: 1 } }),
+      );
     });
 
     it("should handle connection test failures", async () => {
       const mockError = new Error("Connection failed");
-      mockGetNew.mockRejectedValue(mockError);
+      mockAxiosGet.mockRejectedValue(mockError);
 
       const result = await redditService.testConnection();
 
@@ -348,7 +480,7 @@ describe("RedditService", () => {
 
   describe("error handling", () => {
     it("should handle non-Error objects in catch blocks", async () => {
-      mockGetNew.mockRejectedValue("String error");
+      mockAxiosGet.mockRejectedValue("String error");
 
       const result = await redditService.fetchNewPosts();
 
@@ -361,11 +493,11 @@ describe("RedditService", () => {
   });
 
   describe("post conversion", () => {
-    it("should correctly convert snoowrap submission to RedditPost", async () => {
+    it("should correctly convert a Reddit submission to RedditPost", async () => {
       const mockSubmission = {
         id: "abc123",
         title: "Test Post with Special Characters: & < > \" '",
-        author: { name: "test_user" },
+        author: "test_user",
         url: "https://external-site.com/article",
         selftext: "This is the post content\nWith multiple lines",
         permalink: "/r/test/comments/abc123/test_post",
@@ -374,10 +506,10 @@ describe("RedditService", () => {
         ups: 142,
         num_comments: 28,
         created_utc: 1640995200,
-        subreddit: { display_name: "test" },
+        subreddit: "test",
       };
 
-      mockGetNew.mockResolvedValue([mockSubmission]);
+      mockAxiosGet.mockResolvedValue(listing([mockSubmission]));
 
       const result = await redditService.fetchNewPosts();
 
@@ -405,7 +537,7 @@ describe("RedditService", () => {
       const mockSubmission = {
         id: "empty123",
         title: "Post with missing fields",
-        author: { name: "user" },
+        author: "user",
         url: "https://reddit.com/r/test/comments/empty123",
         selftext: "", // Empty selftext
         permalink: "/r/test/comments/empty123/post",
@@ -414,10 +546,10 @@ describe("RedditService", () => {
         ups: 0,
         num_comments: 0,
         created_utc: 1640995200,
-        subreddit: { display_name: "test" },
+        subreddit: "test",
       };
 
-      mockGetNew.mockResolvedValue([mockSubmission]);
+      mockAxiosGet.mockResolvedValue(listing([mockSubmission]));
 
       const result = await redditService.fetchNewPosts();
 
