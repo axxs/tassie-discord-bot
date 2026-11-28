@@ -22,7 +22,7 @@ A production-ready Node.js bot that monitors the r/tasmania subreddit and forwar
 
 Before setting up the bot, ensure you have:
 
-- **Node.js** (v18.0.0 or higher)
+- **Node.js** (v20.0.0 or higher)
 - **npm** or **yarn** package manager
 - **Docker** (optional, for containerised deployment)
 - **Reddit account** for API access
@@ -212,7 +212,8 @@ SCHEDULE_TIMEZONE=Australia/Hobart
 | `DISCORD_TAG_MAPPING`        | ❌       | -                       | Map Reddit flairs to Discord forum tag IDs  |
 | `DISCORD_MESSAGE_FORMAT`     | ❌       | `embed`                 | Message format: 'embed' or 'normal'         |
 | `HEALTH_CHECK_PORT`          | ❌       | `3000`                  | Port for health check endpoint              |
-| `STORAGE_FILE_PATH`          | ❌       | `data/posted-ids.json`  | Path to post IDs storage file               |
+| `STORAGE_FILE_PATH`          | ❌       | `data/posted-ids.json`  | Path to post IDs storage file (.json, must be inside `DATA_DIR`) |
+| `DATA_DIR`                   | ❌       | working directory       | Base folder for data files; relative paths resolve from it |
 
 ## 🐳 Docker Deployment
 

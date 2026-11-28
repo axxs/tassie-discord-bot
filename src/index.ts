@@ -7,6 +7,7 @@ import { createServer, ServerResponse, IncomingMessage } from "http";
 import { loadConfig } from "./config/config";
 import { RedditDiscordBot } from "./bot";
 import { logger } from "./utils/logger";
+import { escapeHtml, HTML_PAGE_HEADERS } from "./utils/html";
 
 /**
  * Global bot instance for graceful shutdown handling
@@ -293,13 +294,13 @@ async function handleOAuthCallback(
     // Handle OAuth2 errors
     if (error) {
       logger.error("OAuth2 callback error", { error, state });
-      res.writeHead(400, { "Content-Type": "text/html" });
+      res.writeHead(400, HTML_PAGE_HEADERS);
       res.end(`
         <html>
           <head><title>OAuth2 Error</title></head>
           <body>
             <h1>OAuth2 Authorization Failed</h1>
-            <p>Error: ${error}</p>
+            <p>Error: ${escapeHtml(error)}</p>
             <p>Please check your Reddit app configuration and try again.</p>
           </body>
         </html>
@@ -310,7 +311,7 @@ async function handleOAuthCallback(
     // Validate required parameters
     if (!code) {
       logger.error("OAuth2 callback missing authorization code");
-      res.writeHead(400, { "Content-Type": "text/html" });
+      res.writeHead(400, HTML_PAGE_HEADERS);
       res.end(`
         <html>
           <head><title>OAuth2 Error</title></head>
@@ -330,13 +331,13 @@ async function handleOAuthCallback(
 
     // For production deployment, we need to store the refresh token in environment
     // This is a one-time setup process
-    res.writeHead(200, { "Content-Type": "text/html" });
+    res.writeHead(200, HTML_PAGE_HEADERS);
     res.end(`
       <html>
         <head><title>OAuth2 Success</title></head>
         <body>
           <h1>OAuth2 Authorization Successful!</h1>
-          <p>Authorization code received: <code>${code}</code></p>
+          <p>Authorization code received: <code>${escapeHtml(code)}</code></p>
           <p><strong>Next Steps:</strong></p>
           <ol>
             <li>Copy the authorization code above</li>
@@ -357,7 +358,7 @@ async function handleOAuthCallback(
       error: error instanceof Error ? error.message : String(error),
     });
 
-    res.writeHead(500, { "Content-Type": "text/html" });
+    res.writeHead(500, HTML_PAGE_HEADERS);
     res.end(`
       <html>
         <head><title>OAuth2 Error</title></head>

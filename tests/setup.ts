@@ -272,6 +272,7 @@ export interface MockAxios {
   post: jest.MockedFunction<(url: string, data?: unknown) => Promise<unknown>>;
   put: jest.MockedFunction<(url: string, data?: unknown) => Promise<unknown>>;
   delete: jest.MockedFunction<(url: string) => Promise<unknown>>;
+  isAxiosError: (error: unknown) => boolean;
   interceptors: {
     request: {
       use: jest.MockedFunction<(interceptor: unknown) => void>;
@@ -294,6 +295,11 @@ export const createMockAxios = (): MockAxios => {
     post: jest.fn(),
     put: jest.fn(),
     delete: jest.fn(),
+    // Real implementation: checks error.isAxiosError === true
+    isAxiosError: (error: unknown): boolean =>
+      typeof error === "object" &&
+      error !== null &&
+      (error as { isAxiosError?: unknown }).isAxiosError === true,
     interceptors: {
       request: {
         use: jest.fn(),
@@ -304,70 +310,6 @@ export const createMockAxios = (): MockAxios => {
     },
   };
   return mockAxios;
-};
-
-/**
- * Mock snoowrap submission for testing
- */
-export interface MockSubmission {
-  id: string;
-  title: string;
-  author: { name: string };
-  url: string;
-  selftext: string;
-  permalink: string;
-  thumbnail: string;
-  link_flair_text: string;
-  ups: number;
-  num_comments: number;
-  created_utc: number;
-  subreddit: { display_name: string };
-}
-
-/**
- * Mock snoowrap subreddit for testing
- */
-export interface MockSubreddit {
-  getNew: jest.MockedFunction<
-    (options?: { limit?: number }) => Promise<MockSubmission[]>
-  >;
-}
-
-/**
- * Mock snoowrap client for testing
- */
-export interface MockSnoowrap {
-  getSubreddit: jest.MockedFunction<(name: string) => MockSubreddit>;
-  config: jest.MockedFunction<(options: Record<string, unknown>) => void>;
-}
-
-/**
- * Creates a mock snoowrap client for Reddit API testing
- */
-export const createMockSnoowrap = (): MockSnoowrap => {
-  const mockSubmission: MockSubmission = {
-    id: "test123",
-    title: "Test Post",
-    author: { name: "testuser" },
-    url: "https://example.com",
-    selftext: "Test content",
-    permalink: "/r/test/comments/test123/test_post",
-    thumbnail: "https://example.com/thumb.jpg",
-    link_flair_text: "Discussion",
-    ups: 42,
-    num_comments: 5,
-    created_utc: Math.floor(Date.now() / 1000),
-    subreddit: { display_name: "test" },
-  };
-
-  const mockSubreddit: MockSubreddit = {
-    getNew: jest.fn(() => Promise.resolve([mockSubmission])),
-  };
-
-  return {
-    getSubreddit: jest.fn(() => mockSubreddit),
-    config: jest.fn(),
-  };
 };
 
 // =============================================================================

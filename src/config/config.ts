@@ -15,6 +15,7 @@ import {
   Result,
 } from "../types";
 import { logger } from "../utils/logger";
+import { resolveDataFilePath } from "../utils/paths";
 
 dotenv.config();
 
@@ -271,7 +272,8 @@ export async function getConfig(): Promise<Result<Config>> {
       );
     }
 
-    const storageFilePath = path.resolve(
+    // Must resolve to a .json file inside DATA_DIR (default: working directory)
+    const storageFilePath = resolveDataFilePath(
       process.env.STORAGE_FILE_PATH || DEFAULT_VALUES.STORAGE_FILE_PATH,
     );
 

@@ -5,9 +5,10 @@
 
 import axios from "axios";
 import { promises as fs } from "fs";
-import { join } from "path";
+import { dirname, join } from "path";
 import { Result, BotError, RedditConfig } from "../types";
 import { logger } from "./logger";
+import { resolveDataFilePath } from "./paths";
 
 /**
  * OAuth2 token response from Reddit API
@@ -31,6 +32,29 @@ interface StoredTokenData {
 }
 
 /**
+ * Reddit refresh tokens start with the numeric account ID and a hyphen,
+ * for example "123456789012-AbCdEf...".
+ */
+const REFRESH_TOKEN_PATTERN = /^\d{5,}-[A-Za-z0-9_-]+$/;
+
+/**
+ * Guess whether a REDDIT_REFRESH_TOKEN value is a one-time authorization
+ * code rather than a refresh token. Values shaped like a refresh token are
+ * never treated as codes, even though they contain a hyphen.
+ *
+ * @param token - Value of REDDIT_REFRESH_TOKEN
+ * @returns true if the value should be exchanged as an authorization code
+ */
+export function isLikelyAuthorizationCode(token: string): boolean {
+  if (REFRESH_TOKEN_PATTERN.test(token)) {
+    return false;
+  }
+
+  // Authorization codes are about 30 characters and may contain - or _
+  return token.includes("-") || (token.includes("_") && token.length < 50);
+}
+
+/**
  * OAuth2 token manager for Reddit API
  * Handles token refresh and persistent storage
  */
@@ -38,10 +62,18 @@ export class RedditOAuth2Manager {
   private config: RedditConfig;
   private tokenFilePath: string;
 
-  constructor(config: RedditConfig, tokenFilePath?: string) {
+  /**
+   * @param config - Reddit API configuration
+   * @param tokenFilePath - Token file path (defaults to data/reddit-tokens.json)
+   * @param baseDir - Directory the token file must live under (defaults to DATA_DIR, else the working directory)
+   * @throws Error if tokenFilePath is outside baseDir or is not a .json file
+   */
+  constructor(config: RedditConfig, tokenFilePath?: string, baseDir?: string) {
     this.config = config;
-    this.tokenFilePath =
-      tokenFilePath || join(process.cwd(), "data", "reddit-tokens.json");
+    this.tokenFilePath = resolveDataFilePath(
+      tokenFilePath || join("data", "reddit-tokens.json"),
+      baseDir,
+    );
   }
 
   /**
@@ -94,6 +126,20 @@ export class RedditOAuth2Manager {
         error: botError,
       };
     }
+  }
+
+  /**
+   * Refresh the access token now, even if the stored one has not expired.
+   * Used when Reddit rejects the current access token (HTTP 401).
+   */
+  async forceRefreshAccessToken(): Promise<Result<string>> {
+    const tokenData = await this.loadTokenData();
+    if (!tokenData.success) {
+      return { success: false, error: tokenData.error };
+    }
+
+    logger.info("Forcing OAuth2 access token refresh");
+    return await this.refreshAccessToken(tokenData.data.refreshToken);
   }
 
   /**
@@ -295,13 +341,7 @@ export class RedditOAuth2Manager {
     if (envRefreshToken) {
       logger.info("Loading Reddit tokens from environment variable");
 
-      // Check if this looks like an authorization code vs refresh token
-      // Authorization codes: typically contain hyphens and underscores, 27-45 chars
-      // Refresh tokens: typically numeric or alphanumeric without special chars, variable length
-      const containsHyphen = envRefreshToken.includes("-");
-      const containsUnderscore = envRefreshToken.includes("_");
-      const looksLikeAuthCode =
-        containsHyphen || (containsUnderscore && envRefreshToken.length < 50);
+      const looksLikeAuthCode = isLikelyAuthorizationCode(envRefreshToken);
 
       if (looksLikeAuthCode) {
         logger.info(
@@ -372,14 +412,17 @@ export class RedditOAuth2Manager {
    * Save token data to file
    */
   private async saveTokenData(tokenData: StoredTokenData): Promise<void> {
-    const dir = join(this.tokenFilePath, "..");
-    await fs.mkdir(dir, { recursive: true });
+    const dir = dirname(this.tokenFilePath);
+    // Only applies to folders created here; existing folders keep their mode
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
 
-    await fs.writeFile(
-      this.tokenFilePath,
-      JSON.stringify(tokenData, null, 2),
-      "utf-8",
-    );
+    // The file holds the refresh token, so only the owner may read it.
+    // mode only applies when the file is created, so chmod existing files too.
+    await fs.writeFile(this.tokenFilePath, JSON.stringify(tokenData, null, 2), {
+      encoding: "utf-8",
+      mode: 0o600,
+    });
+    await fs.chmod(this.tokenFilePath, 0o600);
 
     logger.debug("Saved OAuth2 token data", {
       tokenFilePath: this.tokenFilePath,
