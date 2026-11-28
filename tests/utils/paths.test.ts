@@ -24,10 +24,34 @@ describe("resolveDataFilePath", () => {
     expect(resolveDataFilePath("..data.json", base)).toBe("/app/..data.json");
   });
 
-  it("defaults the base directory to the working directory", () => {
-    expect(resolveDataFilePath("data/x.json")).toBe(
-      path.join(process.cwd(), "data", "x.json"),
-    );
+  describe("default base directory", () => {
+    const originalDataDir = process.env.DATA_DIR;
+
+    afterEach(() => {
+      if (originalDataDir === undefined) {
+        delete process.env.DATA_DIR;
+      } else {
+        process.env.DATA_DIR = originalDataDir;
+      }
+    });
+
+    it("uses the working directory when DATA_DIR is not set", () => {
+      delete process.env.DATA_DIR;
+      expect(resolveDataFilePath("data/x.json")).toBe(
+        path.join(process.cwd(), "data", "x.json"),
+      );
+    });
+
+    it("uses DATA_DIR when set", () => {
+      process.env.DATA_DIR = "/srv/bot";
+      expect(resolveDataFilePath("data/x.json")).toBe("/srv/bot/data/x.json");
+      expect(resolveDataFilePath("/srv/bot/posted.json")).toBe(
+        "/srv/bot/posted.json",
+      );
+      expect(() => resolveDataFilePath("/app/data/x.json")).toThrow(
+        /outside the allowed directory/,
+      );
+    });
   });
 
   it.each([

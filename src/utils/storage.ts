@@ -38,7 +38,7 @@ export class RedditStorage {
    * Creates a new RedditStorage instance
    *
    * @param filePath - Path to the storage JSON file
-   * @param baseDir - Directory the file must live under (defaults to the working directory)
+   * @param baseDir - Directory the file must live under (defaults to DATA_DIR, else the working directory)
    * @throws Error if filePath is outside baseDir or is not a .json file
    */
   constructor(filePath: string, baseDir?: string) {
@@ -338,7 +338,7 @@ export class RedditStorage {
  * Create a new RedditStorage instance
  *
  * @param filePath - Path to the storage JSON file
- * @param baseDir - Directory the file must live under (defaults to the working directory)
+ * @param baseDir - Directory the file must live under (defaults to DATA_DIR, else the working directory)
  * @returns New RedditStorage instance
  */
 export function createStorage(
@@ -357,7 +357,7 @@ export function createStorage(
  *
  * @param filePath - Path to storage file
  * @param postId - Post ID to check
- * @param baseDir - Directory the file must live under (defaults to the working directory)
+ * @param baseDir - Directory the file must live under (defaults to DATA_DIR, else the working directory)
  * @returns Promise resolving to boolean
  */
 export async function hasPostIdInFile(
@@ -374,7 +374,7 @@ export async function hasPostIdInFile(
  *
  * @param filePath - Path to storage file
  * @param postId - Post ID to add
- * @param baseDir - Directory the file must live under (defaults to the working directory)
+ * @param baseDir - Directory the file must live under (defaults to DATA_DIR, else the working directory)
  * @returns Promise resolving to success/failure result
  */
 export async function addPostIdToFile(
@@ -390,7 +390,7 @@ export async function addPostIdToFile(
  * Load storage data from file
  *
  * @param filePath - Path to storage file
- * @param baseDir - Directory the file must live under (defaults to the working directory)
+ * @param baseDir - Directory the file must live under (defaults to DATA_DIR, else the working directory)
  * @returns Promise resolving to storage data or error
  */
 export async function loadStorageFromFile(

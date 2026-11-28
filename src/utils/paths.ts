@@ -5,18 +5,26 @@
 import path from "path";
 
 /**
+ * Base directory for the bot's data files: DATA_DIR if set, otherwise the
+ * working directory.
+ */
+export function getDataBaseDir(): string {
+  return process.env.DATA_DIR || process.cwd();
+}
+
+/**
  * Resolve a data file path and make sure it stays inside an allowed base
- * directory. Rejects paths that escape the base (for example via "..") and
- * paths that are not .json files.
+ * directory. Relative paths resolve from the base. Rejects paths that
+ * escape the base (for example via "..") and paths that are not .json files.
  *
  * @param filePath - Absolute or relative path to the data file
- * @param baseDir - Directory the file must live under (defaults to the working directory)
+ * @param baseDir - Directory the file must live under (defaults to getDataBaseDir())
  * @returns The resolved absolute path
  * @throws Error if the path is outside baseDir or is not a .json file
  */
 export function resolveDataFilePath(
   filePath: string,
-  baseDir: string = process.cwd(),
+  baseDir: string = getDataBaseDir(),
 ): string {
   if (filePath.includes("\0")) {
     throw new Error("Data file path contains a null byte");

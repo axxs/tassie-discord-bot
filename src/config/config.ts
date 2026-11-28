@@ -272,7 +272,7 @@ export async function getConfig(): Promise<Result<Config>> {
       );
     }
 
-    // Must resolve to a .json file inside the working directory
+    // Must resolve to a .json file inside DATA_DIR (default: working directory)
     const storageFilePath = resolveDataFilePath(
       process.env.STORAGE_FILE_PATH || DEFAULT_VALUES.STORAGE_FILE_PATH,
     );
