@@ -65,7 +65,7 @@ export class RedditOAuth2Manager {
   /**
    * @param config - Reddit API configuration
    * @param tokenFilePath - Token file path (defaults to data/reddit-tokens.json)
-   * @param baseDir - Directory the token file must live under (defaults to the working directory)
+   * @param baseDir - Directory the token file must live under (defaults to DATA_DIR, else the working directory)
    * @throws Error if tokenFilePath is outside baseDir or is not a .json file
    */
   constructor(config: RedditConfig, tokenFilePath?: string, baseDir?: string) {
@@ -126,6 +126,20 @@ export class RedditOAuth2Manager {
         error: botError,
       };
     }
+  }
+
+  /**
+   * Refresh the access token now, even if the stored one has not expired.
+   * Used when Reddit rejects the current access token (HTTP 401).
+   */
+  async forceRefreshAccessToken(): Promise<Result<string>> {
+    const tokenData = await this.loadTokenData();
+    if (!tokenData.success) {
+      return { success: false, error: tokenData.error };
+    }
+
+    logger.info("Forcing OAuth2 access token refresh");
+    return await this.refreshAccessToken(tokenData.data.refreshToken);
   }
 
   /**
@@ -399,13 +413,16 @@ export class RedditOAuth2Manager {
    */
   private async saveTokenData(tokenData: StoredTokenData): Promise<void> {
     const dir = dirname(this.tokenFilePath);
-    await fs.mkdir(dir, { recursive: true });
+    // Only applies to folders created here; existing folders keep their mode
+    await fs.mkdir(dir, { recursive: true, mode: 0o700 });
 
-    await fs.writeFile(
-      this.tokenFilePath,
-      JSON.stringify(tokenData, null, 2),
-      "utf-8",
-    );
+    // The file holds the refresh token, so only the owner may read it.
+    // mode only applies when the file is created, so chmod existing files too.
+    await fs.writeFile(this.tokenFilePath, JSON.stringify(tokenData, null, 2), {
+      encoding: "utf-8",
+      mode: 0o600,
+    });
+    await fs.chmod(this.tokenFilePath, 0o600);
 
     logger.debug("Saved OAuth2 token data", {
       tokenFilePath: this.tokenFilePath,
