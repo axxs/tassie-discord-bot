@@ -380,13 +380,10 @@ The bot includes a built-in OAuth2 callback handler for production deployments.
    - The bot will start but won't be able to fetch posts yet (this is expected)
 
 3. **Complete OAuth2 authorization**:
-   - Visit your Reddit app and get the authorization URL:
-     ```
-     https://www.reddit.com/api/v1/authorize?client_id=YOUR_CLIENT_ID&response_type=code&redirect_uri=https://your-domain.com/auth/callback&duration=permanent&scope=read&state=reddit-bot-auth
-     ```
-   - Replace `YOUR_CLIENT_ID` and `your-domain.com` with your actual values
-   - Visit this URL in your browser and authorize the application
-   - You'll be redirected to your domain with the authorization code
+   - Open `https://your-domain.com/auth/start` in your browser (the same domain as `REDDIT_REDIRECT_URI`)
+   - It sends you to Reddit's approval page. Approve the application within 10 minutes
+   - Reddit sends you back to `/auth/callback`, which shows the authorization code
+   - The callback only accepts a flow started from `/auth/start` in the same browser. Hand-built authorization links are rejected, which protects against someone sending you a link with their own code
 
 4. **Set the authorization code**:
    - Copy the authorization code from the success page
