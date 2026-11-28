@@ -179,19 +179,29 @@ class OAuth2SetupWizard {
       const code = url.searchParams.get("code");
       const error = url.searchParams.get("error");
 
+      // Ignore callbacks that did not come from the URL this script printed,
+      // and keep waiting for the real one instead of aborting the setup
+      if (!statesMatch(this.expectedState, url.searchParams.get("state"))) {
+        console.warn("⚠️  Ignored a callback whose state does not match");
+        res.writeHead(400, SETUP_PAGE_HEADERS);
+        res.end(`
+          <html>
+            <head><title>Tassie Reddit Bot - Error</title></head>
+            <body style="font-family: Arial, sans-serif; text-align: center; margin-top: 50px;">
+              <h1 style="color: red;">❌ Authorization state does not match</h1>
+              <p>Use the URL printed by the setup script.</p>
+            </body>
+          </html>
+        `);
+        return;
+      }
+
       if (error) {
         throw new Error(`Reddit authorization error: ${error}`);
       }
 
       if (!code) {
         throw new Error("No authorization code received");
-      }
-
-      // Reject callbacks that did not come from the URL this script printed
-      if (!statesMatch(this.expectedState, url.searchParams.get("state"))) {
-        throw new Error(
-          "Authorization state does not match. Use the URL printed by this script.",
-        );
       }
 
       console.log("✅ Received authorization code");

@@ -36,6 +36,7 @@ function isSecure(settings: OAuthSettings | undefined): boolean {
  * Open this on the same host as REDDIT_REDIRECT_URI so the cookie comes back.
  *
  * @param res - HTTP response object
+ * @param settings - Reddit app settings, or undefined if not loaded yet
  */
 export function handleOAuthStart(
   res: ServerResponse,
@@ -90,8 +91,15 @@ export function handleOAuthCallback(
 
     // Handle OAuth2 errors
     if (error) {
-      logger.error("OAuth2 callback error", { error, state });
-      res.writeHead(400, HTML_PAGE_HEADERS);
+      logger.error("OAuth2 callback error", {
+        error,
+        hasState: Boolean(state),
+      });
+      // The flow is over either way: drop the state so it cannot be reused
+      res.writeHead(400, {
+        ...HTML_PAGE_HEADERS,
+        "Set-Cookie": clearStateCookie(isSecure(settings)),
+      });
       res.end(`
         <html>
           <head><title>OAuth2 Error</title></head>

@@ -157,6 +157,22 @@ describe("/auth/callback", () => {
     expect(out.status).toBe(400);
   });
 
+  it("clears the state cookie when the operator declines on Reddit", () => {
+    const { state, cookie } = start();
+    const { res, out } = fakeResponse();
+
+    handleOAuthCallback(
+      fakeRequest(`/auth/callback?error=access_denied&state=${state}`, cookie),
+      res,
+      settings,
+    );
+
+    expect(out.status).toBe(400);
+    expect(out.headers["Set-Cookie"]).toMatch(
+      /^reddit_oauth_state=; Max-Age=0/,
+    );
+  });
+
   it("still escapes Reddit's error parameter", () => {
     const { res, out } = fakeResponse();
 
